@@ -12,7 +12,7 @@ import { parseSnooze } from "./queue";
 export type Config = { healthcheckUrl: string; repo: string; refreshSeconds: number };
 
 export type State = {
-  /** Commit → epoch ms the poll first saw prod contain it. */
+  /** Commit → epoch ms of the poll that saw prod move to contain it; absent for a commit already live at first sight. */
   liveSince: Record<string, number>;
   snoozes: Snooze[];
   /** The prod commit last seen, and when the poll saw it change; `since` null if it only ever saw it. */

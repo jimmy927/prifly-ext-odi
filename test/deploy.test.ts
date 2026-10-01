@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   cetDateTime,
   cetTime,
@@ -6,15 +9,23 @@ import {
   deployChip,
   deployState,
   fillMessage,
+  sawDeploy,
 } from "../deploy";
+import * as git from "../git";
 import { groupCommits } from "../grouping";
 import { isOdiRemote } from "../poll";
 import { parseSnooze } from "../queue";
 
 describe("deployState", () => {
-  test("not on master is not merged", () => expect(deployState(false, false)).toBe("unmerged"));
-  test("on master but not in prod waits", () => expect(deployState(true, false)).toBe("waiting"));
-  test("in prod is live", () => expect(deployState(true, true)).toBe("live"));
+  test("not on master is not merged", () =>
+    expect(deployState(false, false, true)).toBe("unmerged"));
+  test("on master but not in prod waits", () =>
+    expect(deployState(true, false, true)).toBe("waiting"));
+  test("in prod is live", () => expect(deployState(true, true, true)).toBe("live"));
+  test("no commits of its own is never live or on master", () => {
+    expect(deployState(true, true, false)).toBe("no-commits");
+    expect(deployState(true, false, false)).toBe("no-commits");
+  });
 });
 
 describe("CET", () => {
@@ -45,6 +56,7 @@ describe("deployChip", () => {
     undeployed: 9,
     liveSince: undefined,
     compareUrl: "u",
+    uncommitted: false,
   } as const;
   test("waiting is a warning with the undeployed count", () => {
     const chip = deployChip({ ...base, state: "waiting" });
@@ -59,6 +71,109 @@ describe("deployChip", () => {
   });
   test("unmerged is neutral", () => {
     expect(deployChip({ ...base, state: "unmerged" }).label).toBe("Not merged");
+  });
+});
+
+describe("no commits yet", () => {
+  const input = {
+    sessionId: "s1",
+    sha: "a".repeat(40),
+    subject: "merge",
+    prodSha: "b".repeat(40),
+    undeployed: 0,
+    liveSince: undefined,
+    compareUrl: "u",
+    state: "no-commits",
+  } as const;
+  test("a muted chip with the snooze disabled", () => {
+    const chip = deployChip({ ...input, uncommitted: false });
+    expect(chip.label).toBe("No commits yet");
+    expect(chip.tone).toBe("muted");
+    expect(chip.details).not.toContain("uncommitted changes");
+    expect(chip.actions?.find((a) => a.id === "snooze")?.disabled).toBe(true);
+  });
+  test("uncommitted changes show in the hover lines", () => {
+    expect(deployChip({ ...input, uncommitted: true }).details).toContain("uncommitted changes");
+  });
+});
+
+describe("a session's chip across polls", () => {
+  const sha = "a".repeat(40);
+  const oldProd = "b".repeat(40);
+  const newProd = "c".repeat(40);
+  const chipFor = (state: ReturnType<typeof deployState>, liveSince: number | undefined): string =>
+    deployChip({
+      sessionId: "s1",
+      state,
+      sha,
+      subject: "x",
+      prodSha: newProd,
+      undeployed: 1,
+      liveSince,
+      compareUrl: "u",
+      uncommitted: false,
+    }).label;
+  test("a branch with no commits of its own, even on master and in prod", () => {
+    expect(chipFor(deployState(true, true, false), undefined)).toBe("No commits yet");
+  });
+  test("one commit merged to master but not in prod waits", () => {
+    expect(chipFor(deployState(true, false, true), undefined)).toBe(
+      "On master · waiting for deploy",
+    );
+  });
+  test("a commit already in prod at the first poll is plain Live", () => {
+    expect(sawDeploy(null, newProd, true)).toBe(false);
+    expect(chipFor(deployState(true, true, true), undefined)).toBe("Live");
+  });
+  test("prod moving to include the commit between two polls names that poll's time", () => {
+    expect(sawDeploy(oldProd, newProd, false)).toBe(true);
+    expect(chipFor(deployState(true, true, true), Date.UTC(2026, 0, 15, 13, 5))).toBe(
+      "Live since 14:05 CET",
+    );
+  });
+  test("prod moving without containing the commit, or not moving, is not a deploy", () => {
+    expect(sawDeploy(oldProd, newProd, true)).toBe(false);
+    expect(sawDeploy(newProd, newProd, false)).toBe(false);
+  });
+});
+
+describe("git.forkPoint", () => {
+  function sh(cwd: string, ...args: string[]): string {
+    const done = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+    if (done.exitCode !== 0) throw new Error(done.stderr.toString());
+    return done.stdout.toString().trim();
+  }
+  function repo(): string {
+    const dir = mkdtempSync(join(tmpdir(), "fork-"));
+    sh(dir, "init", "-q", "-b", "master");
+    sh(dir, "config", "user.email", "t@t");
+    sh(dir, "config", "user.name", "t");
+    sh(dir, "commit", "-q", "--allow-empty", "-m", "one");
+    sh(dir, "update-ref", "refs/remotes/origin/master", "HEAD");
+    return dir;
+  }
+  test("a fresh branch's HEAD is its fork point, until it commits", async () => {
+    const dir = repo();
+    sh(dir, "checkout", "-q", "-b", "work");
+    expect(await git.forkPoint(dir, "origin/master")).toBe(await git.head(dir));
+    sh(dir, "commit", "-q", "--allow-empty", "-m", "two");
+    expect(await git.forkPoint(dir, "origin/master")).not.toBe(await git.head(dir));
+  });
+  test("master itself has no commits of its own", async () => {
+    const dir = repo();
+    expect(await git.forkPoint(dir, "origin/master")).toBe(await git.head(dir));
+  });
+  test("without a reflog it falls back to the merge base", async () => {
+    const dir = repo();
+    sh(dir, "checkout", "-q", "-b", "work");
+    sh(dir, "reflog", "expire", "--expire=now", "--all");
+    expect(await git.forkPoint(dir, "origin/master")).toBe(await git.head(dir));
+  });
+  test("uncommitted changes are seen", async () => {
+    const dir = repo();
+    expect(await git.hasUncommitted(dir)).toBe(false);
+    await Bun.write(join(dir, "f"), "x");
+    expect(await git.hasUncommitted(dir)).toBe(true);
   });
 });
 

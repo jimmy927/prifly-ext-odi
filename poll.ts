@@ -4,7 +4,7 @@
  * commit was first seen live) is changed in place for the caller to save.
  */
 
-import { type DeployState, deployState } from "./deploy";
+import { type DeployState, deployState, sawDeploy } from "./deploy";
 import * as git from "./git";
 import { type Commit, type Group, groupCommits, type SessionHead } from "./grouping";
 import type { ExtensionSession } from "./prifly-api";
@@ -18,6 +18,7 @@ export type SessionDeploy = {
   sha: string;
   subject: string;
   state: DeployState;
+  uncommitted: boolean;
 };
 
 export type Snapshot = {
@@ -74,6 +75,7 @@ export async function poll(
   const repoDir = dirs[0] ?? state.repoDir;
   if (repoDir === "") throw new Error("No ODI session is open and no ODI checkout is remembered.");
   const prod = await prodSha(config.healthcheckUrl);
+  const previousProd = state.prod?.sha ?? null;
   if (state.prod?.sha !== prod) {
     state.prod = { sha: prod, since: state.prod === null ? null : now };
   }
@@ -83,8 +85,13 @@ export async function poll(
   for (const { session, head } of odi) {
     const onMaster = await git.isAncestor(session.cwd, head, MASTER);
     const inProd = await git.isAncestor(session.cwd, head, prod);
-    const decided = deployState(onMaster, inProd);
-    if (decided === "live" && state.liveSince[head] === undefined) state.liveSince[head] = now;
+    const ownCommits = head !== (await git.forkPoint(session.cwd, MASTER));
+    const decided = deployState(onMaster, inProd, ownCommits);
+    if (decided === "live" && state.liveSince[head] === undefined) {
+      const inPreviousProd =
+        previousProd !== null && (await git.isAncestor(session.cwd, head, previousProd));
+      if (sawDeploy(previousProd, prod, inPreviousProd)) state.liveSince[head] = now;
+    }
     rows.push({
       id: session.id,
       title: session.title,
@@ -92,6 +99,7 @@ export async function poll(
       sha: head,
       subject: await git.subject(session.cwd, head),
       state: decided,
+      uncommitted: await git.hasUncommitted(session.cwd),
     });
   }
 

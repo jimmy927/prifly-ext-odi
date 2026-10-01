@@ -5,12 +5,30 @@
 
 import type { Decoration, DecorationAction } from "./prifly-api";
 
-export type DeployState = "unmerged" | "waiting" | "live";
+export type DeployState = "no-commits" | "unmerged" | "waiting" | "live";
 
-/** "Not merged" until the commit is on origin/master, then waiting until prod's commit contains it. */
-export function deployState(onMaster: boolean, inProd: boolean): DeployState {
+/**
+ * "No commits yet" while HEAD is still where the branch left master, whatever
+ * prod holds; "Not merged" until the commit is on origin/master, then waiting
+ * until prod's commit contains it.
+ */
+export function deployState(onMaster: boolean, inProd: boolean, ownCommits: boolean): DeployState {
+  if (!ownCommits) return "no-commits";
   if (!onMaster && !inProd) return "unmerged";
   return inProd ? "live" : "waiting";
+}
+
+/**
+ * Whether a poll saw the deploy of a live commit: prod moved since the last
+ * poll and its previous commit did not contain it. A commit already live at the
+ * first poll (no previous prod) was deployed at a time nobody saw.
+ */
+export function sawDeploy(
+  previousProd: string | null,
+  prod: string,
+  inPreviousProd: boolean,
+): boolean {
+  return previousProd !== null && previousProd !== prod && !inPreviousProd;
 }
 
 const CET = "Europe/Stockholm";
@@ -62,9 +80,11 @@ export type ChipInput = {
   subject: string;
   prodSha: string;
   undeployed: number;
-  /** Epoch ms the poll first saw prod contain the commit. */
+  /** Epoch ms of the poll that saw prod move to contain the commit; undefined if it was already live. */
   liveSince: number | undefined;
   compareUrl: string;
+  /** The working tree has changes that are not committed. */
+  uncommitted: boolean;
 };
 
 export const chipKey = (sessionId: string): string => `deploy:${sessionId}`;
@@ -75,7 +95,11 @@ export function sessionOfKey(key: string): string {
 
 function actions(state: DeployState): DecorationAction[] {
   return [
-    { id: "snooze", label: "Snooze until deployed", disabled: state === "live" },
+    {
+      id: "snooze",
+      label: "Snooze until deployed",
+      disabled: state === "live" || state === "no-commits",
+    },
     { id: "log", label: "Open deploy log" },
   ];
 }
@@ -84,6 +108,11 @@ export function deployChip(input: ChipInput): Decoration {
   const { state, sha, prodSha } = input;
   const commit = `Commit ${short(sha)} ${input.subject}`.trim();
   const base = { key: chipKey(input.sessionId), icon: "cloud", actions: actions(state) } as const;
+  if (state === "no-commits") {
+    const details = [commit, "The branch has no commits of its own"];
+    if (input.uncommitted) details.push("uncommitted changes");
+    return { ...base, label: "No commits yet", tone: "muted", details };
+  }
   if (state === "unmerged") {
     return { ...base, label: "Not merged", tone: "muted", details: [commit] };
   }

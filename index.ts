@@ -152,6 +152,7 @@ function show(at: World): void {
         undeployed: snapshot.count,
         liveSince: at.state.liveSince[row.sha],
         compareUrl: snapshot.compareUrl,
+        uncommitted: row.uncommitted,
       }),
     ];
   }

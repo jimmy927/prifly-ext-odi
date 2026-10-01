@@ -29,6 +29,37 @@ export function head(cwd: string): Promise<string> {
   return ok(cwd, ["rev-parse", "HEAD"]);
 }
 
+/** The checked-out branch, or null when HEAD is detached. */
+export async function branchName(cwd: string): Promise<string | null> {
+  const { code, out } = await run(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  return code === 0 ? out : null;
+}
+
+/**
+ * Where the session's work starts: the commit the branch was created from (its
+ * first reflog entry), else where HEAD leaves origin/master. A HEAD equal to it
+ * means the session has no commits of its own. Master itself has no such start.
+ */
+export async function forkPoint(cwd: string, master: string): Promise<string> {
+  const branch = await branchName(cwd);
+  if (branch !== null && `origin/${branch}` !== master) {
+    const { code, out } = await run(cwd, [
+      "reflog",
+      "show",
+      "--format=%H%x1f%gs",
+      `refs/heads/${branch}`,
+    ]);
+    const [sha = "", message = ""] = (out.split("\n").at(-1) ?? "").split("\x1f");
+    if (code === 0 && message.startsWith("branch: Created from")) return sha;
+  }
+  return ok(cwd, ["merge-base", "HEAD", master]);
+}
+
+/** Whether the working tree has uncommitted changes (tracked or untracked). */
+export async function hasUncommitted(cwd: string): Promise<boolean> {
+  return (await ok(cwd, ["status", "--porcelain"])) !== "";
+}
+
 export function subject(cwd: string, sha: string): Promise<string> {
   return ok(cwd, ["log", "-1", "--format=%s", sha]);
 }
