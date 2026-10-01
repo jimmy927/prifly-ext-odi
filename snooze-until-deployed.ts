@@ -7,6 +7,7 @@
 import { dirname } from "node:path";
 import { DEFAULT_MESSAGE, short } from "./deploy";
 import { enqueue } from "./queue";
+import { readState } from "./state";
 
 const sessionId = process.env["CLAUDE_CODE_SESSION_ID"];
 if (sessionId === undefined || sessionId === "") {
@@ -28,7 +29,10 @@ if (resolved.exitCode !== 0) {
 }
 const sha = resolved.stdout.toString().trim();
 
-await enqueue(dirname(import.meta.path), { sessionId, sha, message: DEFAULT_MESSAGE });
+// The reader's standing wake message, when they saved one; else the default.
+const folder = dirname(import.meta.path);
+const message = (await readState(folder)).wakeMessage ?? DEFAULT_MESSAGE;
+await enqueue(folder, { sessionId, sha, message });
 console.log(
   `Queued: this session is snoozed until ${short(sha)} is live on prod (within about a minute), and is woken with the check-prod message.`,
 );

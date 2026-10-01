@@ -15,7 +15,10 @@ import {
 import * as git from "../git";
 import { groupCommits } from "../grouping";
 import { isOdiRemote } from "../poll";
+import type { DialogAnswer } from "../prifly-api";
 import { parseSnooze } from "../queue";
+import { parseState } from "../state";
+import { wakeMessage } from "../wake-message";
 
 describe("deployState", () => {
   test("not on master is not merged", () =>
@@ -242,4 +245,75 @@ describe("snoozeOption", () => {
       enabled: false,
       detail: "snoozed",
     }));
+});
+
+describe("wakeMessage", () => {
+  const spec = { title: "t", confirm: "Snooze" };
+  const answers = (...given: (DialogAnswer | null)[]) => {
+    const asked: string[] = [];
+    const ask = async (shown: { text: string; checkbox: { checked?: boolean } }) => {
+      asked.push(`${shown.text}|${shown.checkbox.checked}`);
+      return given.shift() ?? null;
+    };
+    return { asked, ask };
+  };
+
+  test("no standing message: the dialog opens with the default, unchecked", async () => {
+    const state = { wakeMessage: null };
+    const { asked, ask } = answers({ text: "once", checked: false });
+    expect(await wakeMessage(state, ask, spec)).toBe("once");
+    expect(asked).toEqual([`${DEFAULT_MESSAGE}|false`]);
+    expect(state.wakeMessage).toBeNull();
+  });
+  test("checked saves it, and the next snooze skips the dialog", async () => {
+    const state = { wakeMessage: null as string | null };
+    const { asked, ask } = answers({ text: "always", checked: true });
+    expect(await wakeMessage(state, ask, spec)).toBe("always");
+    expect(state.wakeMessage).toBe("always");
+    expect(await wakeMessage(state, ask, spec)).toBe("always");
+    expect(asked).toHaveLength(1);
+  });
+  test("changing opens it on the saved text, checked; unchecking clears and brings the dialog back", async () => {
+    const state = { wakeMessage: "always" as string | null };
+    const { asked, ask } = answers(
+      { text: "always", checked: false },
+      { text: "x", checked: false },
+    );
+    expect(await wakeMessage(state, ask, spec, true)).toBe("always");
+    expect(asked).toEqual(["always|true"]);
+    expect(state.wakeMessage).toBeNull();
+    await wakeMessage(state, ask, spec);
+    expect(asked).toHaveLength(2);
+  });
+  test("cancelling changes nothing", async () => {
+    const state = { wakeMessage: "always" as string | null };
+    const { ask } = answers(null);
+    expect(await wakeMessage(state, ask, spec, true)).toBeNull();
+    expect(state.wakeMessage).toBe("always");
+  });
+});
+
+test("the chip offers Change wake message only while a standing message is saved", () => {
+  const ids = (standingMessage: boolean) =>
+    deployChip({
+      sessionId: "s1",
+      state: "waiting",
+      sha: "a".repeat(40),
+      subject: "fix x",
+      prodSha: "b".repeat(40),
+      undeployed: 9,
+      liveSince: undefined,
+      compareUrl: "u",
+      uncommitted: false,
+      standingMessage,
+    }).actions?.map((a) => a.id);
+  expect(ids(false)).toEqual(["snooze", "log"]);
+  expect(ids(true)).toEqual(["snooze", "wake-message", "log"]);
+});
+
+test("the standing wake message survives state.json, and an empty one reads as none", () => {
+  const saved = parseState(JSON.parse(JSON.stringify({ wakeMessage: "always\n{sha}" })));
+  expect(saved.wakeMessage).toBe("always\n{sha}");
+  expect(parseState({ wakeMessage: "" }).wakeMessage).toBeNull();
+  expect(parseState({}).wakeMessage).toBeNull();
 });

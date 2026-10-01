@@ -88,6 +88,8 @@ export type ChipInput = {
   compareUrl: string;
   /** The working tree has changes that are not committed. */
   uncommitted: boolean;
+  /** A standing wake message is saved: the chip's menu can change it. */
+  standingMessage?: boolean;
 };
 
 export const chipKey = (sessionId: string): string => `deploy:${sessionId}`;
@@ -96,13 +98,14 @@ export function sessionOfKey(key: string): string {
   return key.slice("deploy:".length);
 }
 
-function actions(state: DeployState): DecorationAction[] {
+function actions(state: DeployState, standingMessage: boolean): DecorationAction[] {
   return [
     {
       id: "snooze",
       label: "Snooze until deployed",
       disabled: state === "live" || state === "no-commits",
     },
+    ...(standingMessage ? [{ id: "wake-message", label: "Change wake message…" }] : []),
     { id: "log", label: "Open deploy log" },
   ];
 }
@@ -110,7 +113,11 @@ function actions(state: DeployState): DecorationAction[] {
 export function deployChip(input: ChipInput): Decoration {
   const { state, sha, prodSha } = input;
   const commit = `Commit ${short(sha)} ${input.subject}`.trim();
-  const base = { key: chipKey(input.sessionId), icon: "cloud", actions: actions(state) } as const;
+  const base = {
+    key: chipKey(input.sessionId),
+    icon: "cloud",
+    actions: actions(state, input.standingMessage === true),
+  } as const;
   if (state === "no-commits") {
     const details = [commit, "The branch has no commits of its own"];
     if (input.uncommitted) details.push("uncommitted changes");

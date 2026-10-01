@@ -13,7 +13,6 @@ import { watch } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import {
   cetDateTime,
-  DEFAULT_MESSAGE,
   deployChip,
   fillMessage,
   SNOOZE_ENTRY,
@@ -27,6 +26,7 @@ import { commitUrl, poll, type Snapshot } from "./poll";
 import type { Decoration, ExtensionApi, PanelRequest, SnoozeOption } from "./prifly-api";
 import { drain, queueDir, type Snooze } from "./queue";
 import { type Config, readConfig, readState, type State, writeState } from "./state";
+import { wakeMessage } from "./wake-message";
 
 type World = {
   api: ExtensionApi;
@@ -154,6 +154,7 @@ function show(at: World): void {
         liveSince: at.state.liveSince[row.sha],
         compareUrl: snapshot.compareUrl,
         uncommitted: row.uncommitted,
+        standingMessage: at.state.wakeMessage !== null,
       }),
     ];
   }
@@ -188,6 +189,9 @@ export async function action(key: string, actionId: string): Promise<string | un
     await openBrowser(snapshot.compareUrl);
     return `Opened ${snapshot.compareUrl}`;
   }
+  if (actionId === "wake-message") {
+    return snoozeUntilDeployed(at, snapshot, sessionOfKey(key), true);
+  }
   if (actionId !== "snooze") throw new Error(`Nothing to do for ${actionId}`);
   return snoozeUntilDeployed(at, snapshot, sessionOfKey(key));
 }
@@ -201,30 +205,41 @@ export async function snooze(entryId: string, sessionId: string): Promise<void> 
   await snoozeUntilDeployed(at, snapshot, sessionId);
 }
 
-/** Ask for the wake message, then snooze the session until its commit is live; the words to say. */
+/**
+ * Snooze the session until its commit is live. The wake message is the
+ * standing one when saved, else asked for (`wake-message.ts`); `change` always
+ * asks, on the standing message — the chip's "Change wake message…". Where the
+ * commit cannot be snoozed on (live, no commits), `change` only saves it.
+ */
 async function snoozeUntilDeployed(
   at: World,
   snapshot: Snapshot,
   sessionId: string,
+  change = false,
 ): Promise<string | undefined> {
   const row = snapshot.sessions.find((entry) => entry.id === sessionId);
   if (row === undefined) throw new Error(`No ODI session ${sessionId}`);
   const sha8 = short(row.sha);
-  const message = await at.api.dialog({
-    sessionId,
-    title: `Snooze until ${sha8} is live`,
-    description: `Wakes this session with the message below once prod's x-app-version contains ${sha8}.`,
-    text: DEFAULT_MESSAGE,
-    rows: 10,
-    hint: "{sha} and {deployed_at} are filled in at wake time.",
-    resetTo: DEFAULT_MESSAGE,
-    confirm: "Snooze",
-  });
+  const message = await wakeMessage(
+    at.state,
+    (spec) => at.api.dialog(spec),
+    {
+      sessionId,
+      title: `Snooze until ${sha8} is live`,
+      description: `Wakes this session with the message below once prod's x-app-version contains ${sha8}.`,
+      rows: 10,
+      hint: "{sha} and {deployed_at} are filled in at wake time.",
+      confirm: "Snooze",
+    },
+    change,
+  );
   if (message === null) return undefined;
-  queue(at, { sessionId: row.id, sha: row.sha, message });
+  const snoozable = row.state === "waiting";
+  if (snoozable) queue(at, { sessionId: row.id, sha: row.sha, message });
   await writeState(at.api.folder, at.state);
   show(at);
-  return `Snoozed until ${sha8} is live.`;
+  if (snoozable) return `Snoozed until ${sha8} is live.`;
+  return at.state.wakeMessage === null ? "Wake message cleared." : "Wake message saved.";
 }
 
 /** The Undeployed window's one request, `api/status`: the last poll, times in CET. */

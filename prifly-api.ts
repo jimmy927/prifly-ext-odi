@@ -346,6 +346,22 @@ export type ExtensionMachine = {
   actions?: DecorationAction[];
 };
 
+/** What `api.dialog` shows. */
+export type DialogSpec = {
+  sessionId?: string;
+  title: string;
+  description?: string;
+  text: string;
+  rows?: number;
+  hint?: string;
+  resetTo?: string;
+  confirm: string;
+  checkbox?: DialogCheckbox;
+};
+export type DialogCheckbox = { label: string; checked?: boolean };
+/** A dialog with a checkbox, confirmed. */
+export type DialogAnswer = { text: string; checked: boolean };
+
 export type ExtensionApi = {
   /**
    * Replace everything this extension shows. `bySession` is keyed by a
@@ -405,18 +421,12 @@ export type ExtensionApi = {
   snooze(sessionId: string, snooze: { until: number | null; label?: string } | null): void;
   /**
    * Ask the reader for a text in a dialog. Resolves with the text they
-   * confirmed, or null when they cancelled.
+   * confirmed, or null when they cancelled. With `checkbox`, a labelled box
+   * sits between the hint and the buttons and it resolves with
+   * `{ text, checked }` instead.
    */
-  dialog(spec: {
-    sessionId?: string;
-    title: string;
-    description?: string;
-    text: string;
-    rows?: number;
-    hint?: string;
-    resetTo?: string;
-    confirm: string;
-  }): Promise<string | null>;
+  dialog(spec: DialogSpec & { checkbox: DialogCheckbox }): Promise<DialogAnswer | null>;
+  dialog(spec: DialogSpec): Promise<string | null>;
   /** A line in the host's log, under `ext.<id>.<event>`. */
   log(event: string, fields?: Record<string, string | number | boolean | null>): void;
   /** The extension's own folder: where it keeps its config. */

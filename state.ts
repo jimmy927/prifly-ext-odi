@@ -19,6 +19,8 @@ export type State = {
   prod: { sha: string; since: number | null } | null;
   /** An ODI checkout's git dir, remembered for when no ODI session is open. */
   repoDir: string;
+  /** The reader's standing wake message ("Always this one"), applied to every ODI session; null asks each time. */
+  wakeMessage: string | null;
 };
 
 export const DEFAULTS: Config = {
@@ -41,6 +43,11 @@ export function parseConfig(raw: unknown): Config {
   };
 }
 
+/** A saved non-empty string, or null. */
+function savedText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 export function parseState(raw: unknown): State {
   const given = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
   const liveSince: Record<string, number> = {};
@@ -59,7 +66,8 @@ export function parseState(raw: unknown): State {
       prod !== null && prod !== undefined && typeof prod["sha"] === "string"
         ? { sha: prod["sha"], since: typeof prod["since"] === "number" ? prod["since"] : null }
         : null,
-    repoDir: typeof given["repoDir"] === "string" ? given["repoDir"] : "",
+    repoDir: savedText(given["repoDir"]) ?? "",
+    wakeMessage: savedText(given["wakeMessage"]),
   };
 }
 
