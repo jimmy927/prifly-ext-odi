@@ -24,6 +24,8 @@ import {
   short,
   snoozeLabel,
   snoozeOption,
+  WAIT_FIELDS,
+  waitFromFields,
   waitText,
   wakingLabel,
 } from "./deploy";
@@ -248,16 +250,38 @@ export async function snooze(entryId: string, sessionId: string): Promise<void> 
 }
 
 /**
- * "Days after deploy…": how long after the deploy to wake, asked until it
- * reads as a wait (`parseWait`); null when the reader cancelled.
+ * "Custom delay after deploy…": how long after the deploy to wake, as days,
+ * hours and minutes (`WAIT_FIELDS`); null when the reader cancelled. A prifly
+ * without number fields answers with the text box's text instead, which is
+ * then read, and asked again, as a typed wait.
  */
 async function askWait(at: World, sessionId: string): Promise<number | null> {
-  let text = "2";
+  const answer = await at.api.dialog({
+    sessionId,
+    title: "Snooze until a while after deploy",
+    description: "How long after prod's x-app-version contains this session's commit to wake it.",
+    text: "2",
+    rows: 1,
+    hint: "Wakes that long after it is live.",
+    confirm: "Next",
+    numbers: WAIT_FIELDS,
+  });
+  if (answer === null) return null;
+  if (typeof answer !== "string") return waitFromFields(answer.numbers);
+  return askTypedWait(at, sessionId, answer);
+}
+
+/** The text box: a number of days, or with a unit (`parseWait`), asked until it reads as one. */
+async function askTypedWait(at: World, sessionId: string, typed: string): Promise<number | null> {
+  let text = typed;
   let problem = "";
   for (;;) {
+    const ms = parseWait(text);
+    if (ms !== null) return ms;
+    problem = `"${text.trim()}" is not a wait. `;
     const answer = await at.api.dialog({
       sessionId,
-      title: "Snooze until days after deploy",
+      title: "Snooze until a while after deploy",
       description: `${problem}How long after the deploy to wake this session: a number of days, or with a unit.`,
       text,
       rows: 1,
@@ -265,10 +289,7 @@ async function askWait(at: World, sessionId: string): Promise<number | null> {
       confirm: "Next",
     });
     if (answer === null) return null;
-    const ms = parseWait(answer);
-    if (ms !== null) return ms;
     text = answer;
-    problem = `"${answer.trim()}" is not a wait. `;
   }
 }
 

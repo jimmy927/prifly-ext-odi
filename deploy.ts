@@ -3,7 +3,7 @@
  * the wake-up message, and the chip that says it.
  */
 
-import type { Decoration, DecorationAction, SnoozeOption } from "./prifly-api";
+import type { Decoration, DecorationAction, DialogNumber, SnoozeOption } from "./prifly-api";
 
 /**
  * How long after the deploy a snooze wakes the session: at once, or later,
@@ -26,8 +26,29 @@ export const DELAYS: readonly Delay[] = [
   { ms: DAY, entry: "deployed-1d", action: "snooze-1d" },
 ];
 
-/** The last entry: "Days after deploy…", which asks for the wait (`parseWait`). */
+/** The last entry: "Custom delay after deploy…", which asks for days, hours and minutes. */
 export const CUSTOM = { entry: "deployed-custom", action: "snooze-custom" } as const;
+
+/** The custom delay's dialog fields, two days to start from; at most 60 days in all. */
+export const WAIT_FIELDS: DialogNumber[] = [
+  { key: "days", label: "Days", value: 2, min: 0, max: 60 },
+  { key: "hours", label: "Hours", value: 0, min: 0, max: 23 },
+  { key: "minutes", label: "Minutes", value: 0, min: 0, max: 59 },
+];
+
+/** The custom delay's answer as ms, each field clamped to its range; a missing one is 0. */
+export function waitFromFields(numbers: Record<string, number>): number {
+  const part = (key: string, max: number): number => {
+    const value = numbers[key];
+    return typeof value === "number" && Number.isFinite(value)
+      ? Math.min(max, Math.max(0, Math.floor(value)))
+      : 0;
+  };
+  return Math.min(
+    60 * DAY,
+    part("days", 60) * DAY + part("hours", 23) * HOUR + part("minutes", 59) * MINUTE,
+  );
+}
 
 /** "5 min", "1 h", "1 day", "3 days", "1 day 6 h": a wait, as the menus and labels say it. */
 export function waitText(ms: number): string {
@@ -178,7 +199,7 @@ function actions(state: DeployState, standingMessage: boolean): DecorationAction
           : `Snooze until ${waitText(delay.ms)} after deploy`,
       disabled,
     })),
-    { id: CUSTOM.action, label: "Snooze until days after deploy…", disabled },
+    { id: CUSTOM.action, label: "Snooze until a custom delay after deploy…", disabled },
     ...(standingMessage ? [{ id: "wake-message", label: "Change wake message…" }] : []),
     { id: "log", label: "Open deploy log" },
   ];

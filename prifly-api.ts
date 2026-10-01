@@ -357,10 +357,21 @@ export type DialogSpec = {
   resetTo?: string;
   confirm: string;
   checkbox?: DialogCheckbox;
+  /** Number fields in one row, in place of the text box. */
+  numbers?: DialogNumber[];
 };
 export type DialogCheckbox = { label: string; checked?: boolean };
+export type DialogNumber = {
+  key: string;
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+};
 /** A dialog with a checkbox, confirmed. */
 export type DialogAnswer = { text: string; checked: boolean };
+/** A dialog with number fields, confirmed: each field's value by its `key`, clamped to its range. */
+export type DialogNumbersAnswer = DialogAnswer & { numbers: Record<string, number> };
 
 export type ExtensionApi = {
   /**
@@ -423,8 +434,17 @@ export type ExtensionApi = {
    * Ask the reader for a text in a dialog. Resolves with the text they
    * confirmed, or null when they cancelled. With `checkbox`, a labelled box
    * sits between the hint and the buttons and it resolves with
-   * `{ text, checked }` instead.
+   * `{ text, checked }` instead. With `numbers`, labelled number inputs
+   * replace the textarea and it resolves with `{ text, checked, numbers }`,
+   * `numbers` keyed by each field's `key`.
+   *
+   * Here, unlike in prifly, the `numbers` form may also resolve with a
+   * `string`: a prifly from before number fields ignores them, shows the text
+   * box and answers with its text.
    */
+  dialog(
+    spec: DialogSpec & { numbers: DialogNumber[] },
+  ): Promise<DialogNumbersAnswer | string | null>;
   dialog(spec: DialogSpec & { checkbox: DialogCheckbox }): Promise<DialogAnswer | null>;
   dialog(spec: DialogSpec): Promise<string | null>;
   /** A line in the host's log, under `ext.<id>.<event>`. */

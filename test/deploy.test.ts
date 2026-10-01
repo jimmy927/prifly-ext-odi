@@ -19,6 +19,8 @@ import {
   sawDeploy,
   snoozeLabel,
   snoozeOption,
+  WAIT_FIELDS,
+  waitFromFields,
   waitText,
   wakingLabel,
 } from "../deploy";
@@ -246,7 +248,7 @@ describe("delays after the deploy", () => {
       manifest.snooze.map((entry: { id: string; label: string }) => [entry.id, entry.label]),
     ).toEqual([
       ...DELAYS.map((delay) => [delay.entry, entryLabel(delay)]),
-      [CUSTOM.entry, "Days after deploy…"],
+      [CUSTOM.entry, "Custom delay after deploy…"],
     ]);
   });
   test("each is found by its entry and its chip action", () => {
@@ -263,6 +265,16 @@ describe("delays after the deploy", () => {
     expect(parseWait("12h")).toBe(12 * 3_600_000);
     expect(parseWait("90m")).toBe(90 * 60_000);
     expect(parseWait("0")).toBe(0);
+  });
+  test("the custom delay's days, hours and minutes, each clamped to its field", () => {
+    expect(waitFromFields({ days: 2, hours: 3, minutes: 15 })).toBe(
+      2 * 86_400_000 + 3 * 3_600_000 + 15 * 60_000,
+    );
+    expect(waitFromFields({ days: 0, hours: 0, minutes: 0 })).toBe(0);
+    expect(waitFromFields({ hours: 99, minutes: -5 })).toBe(23 * 3_600_000);
+    expect(waitFromFields({ days: 60, hours: 23, minutes: 59 })).toBe(60 * 86_400_000);
+    expect(waitFromFields({ days: Number.NaN, minutes: 2.7 })).toBe(2 * 60_000);
+    expect(WAIT_FIELDS.map((field) => field.key)).toEqual(["days", "hours", "minutes"]);
   });
   test("anything else, or more than 60 days, is not a wait", () => {
     for (const text of ["", "x", "-1", "2w", "3 d h", "61"]) expect(parseWait(text)).toBeNull();
@@ -302,7 +314,7 @@ describe("delays after the deploy", () => {
       "Snooze until 5 min after deploy",
       "Snooze until 1 h after deploy",
       "Snooze until 1 day after deploy",
-      "Snooze until days after deploy…",
+      "Snooze until a custom delay after deploy…",
     ]);
     expect(snoozes.every((a) => a.disabled)).toBe(true);
   });
