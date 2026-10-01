@@ -1,11 +1,13 @@
 /**
- * `odi-snooze-until-deployed [sha]`: snooze this session until `sha` (default
- * HEAD) is live on prod. The request is queued in `queue/` (see `queue.ts`);
- * the extension snoozes the session, and wakes it with the default message.
+ * `odi-snooze-until-deployed [sha] [--after <wait>]`: snooze this session
+ * until `sha` (default HEAD) is live on prod, and `--after` longer (default 0):
+ * days (`2`, `1.5`) or a wait with a unit (`3d`, `12h`, `5m`; see `parseWait`).
+ * The request is queued in `queue/` (see `queue.ts`); the extension snoozes
+ * the session, and wakes it with the default message.
  */
 
 import { dirname } from "node:path";
-import { DEFAULT_MESSAGE, short } from "./deploy";
+import { DEFAULT_MESSAGE, parseWait, snoozeLabel } from "./deploy";
 import { enqueue } from "./queue";
 import { readState } from "./state";
 
@@ -15,16 +17,21 @@ if (sessionId === undefined || sessionId === "") {
   process.exit(1);
 }
 
-const resolved = Bun.spawnSync([
-  "git",
-  "rev-parse",
-  "--verify",
-  `${process.argv[2] ?? "HEAD"}^{commit}`,
-]);
-if (resolved.exitCode !== 0) {
+const args = process.argv.slice(2);
+const flag = args.indexOf("--after");
+const delayMs = flag === -1 ? 0 : parseWait(args[flag + 1] ?? "");
+if (delayMs === null) {
   console.error(
-    `Not a commit here: ${process.argv[2] ?? "HEAD"}\n${resolved.stderr.toString().trim()}`,
+    "--after takes days (2, 1.5) or a wait with a unit (3d, 12h, 90m), at most 60 days",
   );
+  process.exit(1);
+}
+if (flag !== -1) args.splice(flag, 2);
+const ref = args[0] ?? "HEAD";
+
+const resolved = Bun.spawnSync(["git", "rev-parse", "--verify", `${ref}^{commit}`]);
+if (resolved.exitCode !== 0) {
+  console.error(`Not a commit here: ${ref}\n${resolved.stderr.toString().trim()}`);
   process.exit(1);
 }
 const sha = resolved.stdout.toString().trim();
@@ -32,7 +39,8 @@ const sha = resolved.stdout.toString().trim();
 // The reader's standing wake message, when they saved one; else the default.
 const folder = dirname(import.meta.path);
 const message = (await readState(folder)).wakeMessage ?? DEFAULT_MESSAGE;
-await enqueue(folder, { sessionId, sha, message });
+await enqueue(folder, { sessionId, sha, message, delayMs });
+const until = snoozeLabel(sha, delayMs).replace("Until", "until");
 console.log(
-  `Queued: this session is snoozed until ${short(sha)} is live on prod (within about a minute), and is woken with the check-prod message.`,
+  `Queued: this session is snoozed ${until} on prod (the deploy is seen within about a minute), and is woken with the check-prod message.`,
 );

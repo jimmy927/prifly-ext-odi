@@ -5,8 +5,77 @@
 
 import type { Decoration, DecorationAction, SnoozeOption } from "./prifly-api";
 
-/** The manifest's `snooze` entry: "Until deployed" in a session's Snooze submenu. */
-export const SNOOZE_ENTRY = "deployed";
+/**
+ * How long after the deploy a snooze wakes the session: at once, or later,
+ * since right after a deploy there is usually nothing to see yet. Each is an
+ * entry in the session's Snooze submenu (the manifest's `snooze`, by `entry`)
+ * and an item in the chip's menu (by `action`). `CUSTOM` asks how many days.
+ */
+export type Delay = { ms: number; entry: string; action: string };
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+export const NO_DELAY: Delay = { ms: 0, entry: "deployed", action: "snooze" };
+
+export const DELAYS: readonly Delay[] = [
+  NO_DELAY,
+  { ms: 5 * MINUTE, entry: "deployed-5m", action: "snooze-5m" },
+  { ms: HOUR, entry: "deployed-1h", action: "snooze-1h" },
+  { ms: DAY, entry: "deployed-1d", action: "snooze-1d" },
+];
+
+/** The last entry: "Days after deploy…", which asks for the wait (`parseWait`). */
+export const CUSTOM = { entry: "deployed-custom", action: "snooze-custom" } as const;
+
+/** "5 min", "1 h", "1 day", "3 days", "1 day 6 h": a wait, as the menus and labels say it. */
+export function waitText(ms: number): string {
+  const days = Math.floor(ms / DAY);
+  const hours = Math.floor((ms % DAY) / HOUR);
+  const minutes = Math.round((ms % HOUR) / MINUTE);
+  const parts = [
+    days === 0 ? "" : `${days} day${days === 1 ? "" : "s"}`,
+    hours === 0 ? "" : `${hours} h`,
+    minutes === 0 ? "" : `${minutes} min`,
+  ];
+  return parts.filter((part) => part !== "").join(" ");
+}
+
+/**
+ * A wait as typed into "Days after deploy…" or given to `--after`: a number
+ * of days ("3", "1.5"), or with a unit ("3d", "12h", "90m"); "0" is none.
+ * Null for anything else, or for more than 60 days.
+ */
+export function parseWait(text: string): number | null {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(d|days?|h|hours?|m|min|minutes?)?\s*$/i.exec(text);
+  if (match === null) return null;
+  const unit = (match[2] ?? "d").toLowerCase()[0];
+  const ms = Math.round(Number(match[1]) * (unit === "h" ? HOUR : unit === "m" ? MINUTE : DAY));
+  return ms > 60 * DAY ? null : ms;
+}
+
+/** "Until deployed", "5 min after deploy": the Snooze submenu's words, as in the manifest. */
+export const entryLabel = (delay: Delay): string =>
+  delay.ms === 0 ? "Until deployed" : `${waitText(delay.ms)} after deploy`;
+
+export const delayByEntry = (entry: string): Delay | undefined =>
+  DELAYS.find((delay) => delay.entry === entry);
+export const delayByAction = (action: string): Delay | undefined =>
+  DELAYS.find((delay) => delay.action === action);
+
+/** "Until 83b9e407 is live", "Until 3 days after 83b9e407 is live". */
+export function snoozeLabel(sha: string, delayMs: number): string {
+  if (delayMs === 0) return `Until ${short(sha)} is live`;
+  return `Until ${waitText(delayMs)} after ${short(sha)} is live`;
+}
+
+/** Live since `since`, asleep until "Wakes 15:05 CET · 83b9e407 live since 14:05". */
+export function wakingLabel(sha: string, since: number, wakeAt: number): string {
+  const day = cetDateTime(wakeAt).slice(0, 10) === cetDateTime(since).slice(0, 10);
+  const at = day ? cetTime(wakeAt) : cetDateTime(wakeAt);
+  return `Wakes ${at} CET · ${short(sha)} live since ${cetTime(since)}`;
+}
 
 export type DeployState = "no-commits" | "unmerged" | "waiting" | "live";
 
@@ -99,12 +168,17 @@ export function sessionOfKey(key: string): string {
 }
 
 function actions(state: DeployState, standingMessage: boolean): DecorationAction[] {
+  const disabled = state === "live" || state === "no-commits";
   return [
-    {
-      id: "snooze",
-      label: "Snooze until deployed",
-      disabled: state === "live" || state === "no-commits",
-    },
+    ...DELAYS.map((delay) => ({
+      id: delay.action,
+      label:
+        delay.ms === 0
+          ? "Snooze until deployed"
+          : `Snooze until ${waitText(delay.ms)} after deploy`,
+      disabled,
+    })),
+    { id: CUSTOM.action, label: "Snooze until days after deploy…", disabled },
     ...(standingMessage ? [{ id: "wake-message", label: "Change wake message…" }] : []),
     { id: "log", label: "Open deploy log" },
   ];
@@ -144,12 +218,16 @@ export function deployChip(input: ChipInput): Decoration {
 }
 
 /**
- * The "Until deployed" entry of a session's Snooze submenu: choosable only
+ * One of the "… deploy" entries of a session's Snooze submenu: choosable only
  * while the commit waits for a deploy and no such snooze is pending; the
  * detail is the short commit, or why it is not.
  */
-export function snoozeOption(state: DeployState, snoozed: boolean, sha: string): SnoozeOption {
-  const id = SNOOZE_ENTRY;
+export function snoozeOption(
+  state: DeployState,
+  snoozed: boolean,
+  sha: string,
+  id = NO_DELAY.entry,
+): SnoozeOption {
   if (snoozed) return { id, enabled: false, detail: "snoozed" };
   if (state === "waiting") return { id, enabled: true, detail: short(sha) };
   const detail = { "no-commits": "no commits yet", unmerged: "not merged", live: "live" }[state];

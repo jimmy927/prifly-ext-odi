@@ -8,17 +8,33 @@
 import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 
-export type Snooze = { sessionId: string; sha: string; message: string };
+/**
+ * A session asleep until `sha` is live, and `delayMs` longer: right after a
+ * deploy there is usually nothing to see yet. `wakeAt` (epoch ms) is set by the
+ * poll that sees the commit live, when a delay keeps it asleep a while more.
+ */
+export type Snooze = {
+  sessionId: string;
+  sha: string;
+  message: string;
+  delayMs: number;
+  wakeAt?: number;
+};
 
 export const queueDir = (folder: string): string => join(folder, "queue");
 
+/** A request or a saved snooze; one written before delays existed wakes at the deploy. */
 export function parseSnooze(raw: unknown): Snooze | null {
   if (typeof raw !== "object" || raw === null) return null;
-  const { sessionId, sha, message } = raw as Record<string, unknown>;
+  const { sessionId, sha, message, delayMs, wakeAt } = raw as Record<string, unknown>;
   if (typeof sessionId !== "string" || typeof sha !== "string" || typeof message !== "string") {
     return null;
   }
-  return sessionId === "" || sha === "" ? null : { sessionId, sha, message };
+  if (sessionId === "" || sha === "") return null;
+  const delay = typeof delayMs === "number" && delayMs > 0 ? delayMs : 0;
+  const parsed: Snooze = { sessionId, sha, message, delayMs: delay };
+  if (typeof wakeAt === "number") parsed.wakeAt = wakeAt;
+  return parsed;
 }
 
 export async function enqueue(folder: string, request: Snooze): Promise<void> {

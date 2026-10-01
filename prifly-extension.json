@@ -6,7 +6,13 @@
   "main": "index.ts",
   "bin": "bin",
   "prompt": "prompt.md",
-  "snooze": [{ "id": "deployed", "label": "Until deployed", "icon": "cloud" }],
+  "snooze": [
+    { "id": "deployed", "label": "Until deployed", "icon": "cloud" },
+    { "id": "deployed-5m", "label": "5 min after deploy", "icon": "cloud" },
+    { "id": "deployed-1h", "label": "1 h after deploy", "icon": "cloud" },
+    { "id": "deployed-1d", "label": "1 day after deploy", "icon": "cloud" },
+    { "id": "deployed-custom", "label": "Days after deploy…", "icon": "cloud" }
+  ],
   "panels": [
     {
       "id": "undeployed",

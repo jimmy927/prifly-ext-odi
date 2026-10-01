@@ -3,14 +3,24 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CUSTOM,
   cetDateTime,
   cetTime,
   DEFAULT_MESSAGE,
+  DELAYS,
+  delayByAction,
+  delayByEntry,
   deployChip,
   deployState,
+  entryLabel,
   fillMessage,
+  NO_DELAY,
+  parseWait,
   sawDeploy,
+  snoozeLabel,
   snoozeOption,
+  waitText,
+  wakingLabel,
 } from "../deploy";
 import * as git from "../git";
 import { groupCommits } from "../grouping";
@@ -217,9 +227,85 @@ test("parseSnooze rejects what is not a request", () => {
     sessionId: "s",
     sha: "a",
     message: "m",
+    delayMs: 0,
   });
   expect(parseSnooze({ sessionId: "", sha: "a", message: "m" })).toBeNull();
   expect(parseSnooze(null)).toBeNull();
+});
+
+test("parseSnooze keeps the delay and when it wakes", () =>
+  expect(
+    parseSnooze({ sessionId: "s", sha: "a", message: "m", delayMs: 300_000, wakeAt: 42 }),
+  ).toEqual({ sessionId: "s", sha: "a", message: "m", delayMs: 300_000, wakeAt: 42 }));
+
+describe("delays after the deploy", () => {
+  const sha = "83b9e407aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  test("the manifest's Snooze entries are the delays, in order, with their words", async () => {
+    const manifest = await Bun.file(join(import.meta.dir, "..", "prifly-extension.json")).json();
+    expect(
+      manifest.snooze.map((entry: { id: string; label: string }) => [entry.id, entry.label]),
+    ).toEqual([
+      ...DELAYS.map((delay) => [delay.entry, entryLabel(delay)]),
+      [CUSTOM.entry, "Days after deploy…"],
+    ]);
+  });
+  test("each is found by its entry and its chip action", () => {
+    expect(delayByEntry("deployed-1h")?.ms).toBe(3_600_000);
+    expect(delayByAction("snooze-5m")?.ms).toBe(300_000);
+    expect(delayByAction("snooze")).toBe(NO_DELAY);
+    expect(delayByEntry(CUSTOM.entry)).toBeUndefined();
+  });
+  test("a typed wait: bare days, or with a unit", () => {
+    expect(parseWait("3")).toBe(3 * 86_400_000);
+    expect(parseWait(" 1.5 ")).toBe(36 * 3_600_000);
+    expect(parseWait("3d")).toBe(3 * 86_400_000);
+    expect(parseWait("2 days")).toBe(2 * 86_400_000);
+    expect(parseWait("12h")).toBe(12 * 3_600_000);
+    expect(parseWait("90m")).toBe(90 * 60_000);
+    expect(parseWait("0")).toBe(0);
+  });
+  test("anything else, or more than 60 days, is not a wait", () => {
+    for (const text of ["", "x", "-1", "2w", "3 d h", "61"]) expect(parseWait(text)).toBeNull();
+    expect(parseWait("60")).toBe(60 * 86_400_000);
+  });
+  test("the snooze label says the wait", () => {
+    expect(snoozeLabel(sha, 0)).toBe("Until 83b9e407 is live");
+    expect(snoozeLabel(sha, 3_600_000)).toBe("Until 1 h after 83b9e407 is live");
+    expect(snoozeLabel(sha, 3 * 86_400_000)).toBe("Until 3 days after 83b9e407 is live");
+    expect(waitText(36 * 3_600_000)).toBe("1 day 12 h");
+    expect(waitText(90 * 60_000)).toBe("1 h 30 min");
+  });
+  test("once live, the label says when it wakes, with the date when that is another day", () => {
+    const since = Date.UTC(2026, 0, 15, 13, 5);
+    expect(wakingLabel(sha, since, since + 3_600_000)).toBe(
+      "Wakes 15:05 CET · 83b9e407 live since 14:05",
+    );
+    expect(wakingLabel(sha, since, since + 86_400_000)).toBe(
+      "Wakes 2026-01-16 14:05 CET · 83b9e407 live since 14:05",
+    );
+  });
+  test("the chip offers every delay, all greyed once live", () => {
+    const chip = deployChip({
+      sessionId: "s1",
+      state: "live",
+      sha,
+      subject: "",
+      prodSha: sha,
+      undeployed: 0,
+      liveSince: undefined,
+      compareUrl: "u",
+      uncommitted: false,
+    });
+    const snoozes = chip.actions?.filter((a) => a.id.startsWith("snooze")) ?? [];
+    expect(snoozes.map((a) => a.label)).toEqual([
+      "Snooze until deployed",
+      "Snooze until 5 min after deploy",
+      "Snooze until 1 h after deploy",
+      "Snooze until 1 day after deploy",
+      "Snooze until days after deploy…",
+    ]);
+    expect(snoozes.every((a) => a.disabled)).toBe(true);
+  });
 });
 
 describe("snoozeOption", () => {
@@ -307,8 +393,9 @@ test("the chip offers Change wake message only while a standing message is saved
       uncommitted: false,
       standingMessage,
     }).actions?.map((a) => a.id);
-  expect(ids(false)).toEqual(["snooze", "log"]);
-  expect(ids(true)).toEqual(["snooze", "wake-message", "log"]);
+  const snoozes = ["snooze", "snooze-5m", "snooze-1h", "snooze-1d", "snooze-custom"];
+  expect(ids(false)).toEqual([...snoozes, "log"]);
+  expect(ids(true)).toEqual([...snoozes, "wake-message", "log"]);
 });
 
 test("the standing wake message survives state.json, and an empty one reads as none", () => {

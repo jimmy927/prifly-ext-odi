@@ -12,13 +12,20 @@
 import { watch } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import {
+  CUSTOM,
   cetDateTime,
+  DELAYS,
+  delayByAction,
+  delayByEntry,
   deployChip,
   fillMessage,
-  SNOOZE_ENTRY,
+  parseWait,
   sessionOfKey,
   short,
+  snoozeLabel,
   snoozeOption,
+  waitText,
+  wakingLabel,
 } from "./deploy";
 import * as git from "./git";
 import { openBrowser } from "./open-browser";
@@ -89,16 +96,23 @@ async function tick(at: World): Promise<void> {
   }
 }
 
-/** A snooze, taken from the chip or from the tool: the session sleeps until its commit is live. */
+/** A snooze, taken from the chip or from the tool: the session sleeps until its commit is live, and its delay after. */
 function queue(at: World, request: Snooze): void {
   at.state.snoozes = [
     ...at.state.snoozes.filter((entry) => entry.sessionId !== request.sessionId),
     request,
   ];
-  at.api.snooze(request.sessionId, { until: null, label: `Until ${short(request.sha)} is live` });
+  at.api.snooze(request.sessionId, {
+    until: null,
+    label: snoozeLabel(request.sha, request.delayMs),
+  });
 }
 
-/** Every snooze whose commit prod now contains is woken with its message, and dropped. */
+/**
+ * Every snooze whose commit prod now contains, and whose delay since the
+ * deploy has run out, is woken with its message and dropped. One still inside
+ * its delay is relabelled with when it wakes, once.
+ */
 async function wake(at: World, prod: string, repoDir: string): Promise<void> {
   const now = Date.now();
   const kept: Snooze[] = [];
@@ -117,6 +131,10 @@ async function wake(at: World, prod: string, repoDir: string): Promise<void> {
     }
     at.state.liveSince[entry.sha] ??= now;
     const since = at.state.liveSince[entry.sha] ?? now;
+    if (delayed(at, entry, since, now)) {
+      kept.push(entry);
+      continue;
+    }
     const { delivered } = await at.api.prompt(
       entry.sessionId,
       fillMessage(entry.message, entry.sha, since),
@@ -125,6 +143,21 @@ async function wake(at: World, prod: string, repoDir: string): Promise<void> {
     else kept.push(entry);
   }
   at.state.snoozes = kept;
+}
+
+/**
+ * Whether a snooze whose commit is live since `since` still sleeps out its
+ * delay. The first poll that says so saves when it wakes and puts that time on
+ * the snooze's label.
+ */
+function delayed(at: World, entry: Snooze, since: number, now: number): boolean {
+  const wakeAt = entry.wakeAt ?? since + entry.delayMs;
+  if (now >= wakeAt) return false;
+  if (entry.wakeAt === undefined) {
+    entry.wakeAt = wakeAt;
+    at.api.snooze(entry.sessionId, { until: null, label: wakingLabel(entry.sha, since, wakeAt) });
+  }
+  return true;
 }
 
 /** `liveSince` only keeps commits a session or a snooze still points at. */
@@ -170,13 +203,15 @@ function show(at: World): void {
   at.api.snoozeOptions(snoozeOptions(at, snapshot));
 }
 
-/** "Until deployed" for every ODI session: choosable only while its commit waits for a deploy. */
+/** The "… deploy" entries for every ODI session: choosable only while its commit waits for a deploy. */
 function snoozeOptions(at: World, snapshot: Snapshot): Record<string, SnoozeOption[]> {
   const snoozed = new Set(at.state.snoozes.map((entry) => entry.sessionId));
   return Object.fromEntries(
     snapshot.sessions.map((row) => [
       row.id,
-      [snoozeOption(row.state, snoozed.has(row.id), row.sha)],
+      [...DELAYS.map((delay) => delay.entry), CUSTOM.entry].map((entry) =>
+        snoozeOption(row.state, snoozed.has(row.id), row.sha, entry),
+      ),
     ]),
   );
 }
@@ -190,43 +225,78 @@ export async function action(key: string, actionId: string): Promise<string | un
     return `Opened ${snapshot.compareUrl}`;
   }
   if (actionId === "wake-message") {
-    return snoozeUntilDeployed(at, snapshot, sessionOfKey(key), true);
+    return snoozeUntilDeployed(at, snapshot, sessionOfKey(key), 0, true);
   }
-  if (actionId !== "snooze") throw new Error(`Nothing to do for ${actionId}`);
-  return snoozeUntilDeployed(at, snapshot, sessionOfKey(key));
+  const sessionId = sessionOfKey(key);
+  const delayMs =
+    actionId === CUSTOM.action ? await askWait(at, sessionId) : delayByAction(actionId)?.ms;
+  if (delayMs === null) return undefined;
+  if (delayMs === undefined) throw new Error(`Nothing to do for ${actionId}`);
+  return snoozeUntilDeployed(at, snapshot, sessionId, delayMs);
 }
 
-/** The Snooze submenu's "Until deployed": the same flow as the chip's "Snooze until deployed". */
+/** The Snooze submenu's "… deploy" entries: the same flow as the chip's "Snooze until … deploy". */
 export async function snooze(entryId: string, sessionId: string): Promise<void> {
   const at = here();
   const snapshot = at.snapshot;
   if (snapshot === null) throw new Error("Prod has not been read yet.");
-  if (entryId !== SNOOZE_ENTRY) throw new Error(`Nothing to do for ${entryId}`);
-  await snoozeUntilDeployed(at, snapshot, sessionId);
+  const delayMs =
+    entryId === CUSTOM.entry ? await askWait(at, sessionId) : delayByEntry(entryId)?.ms;
+  if (delayMs === null) return;
+  if (delayMs === undefined) throw new Error(`Nothing to do for ${entryId}`);
+  await snoozeUntilDeployed(at, snapshot, sessionId, delayMs);
 }
 
 /**
- * Snooze the session until its commit is live. The wake message is the
- * standing one when saved, else asked for (`wake-message.ts`); `change` always
- * asks, on the standing message — the chip's "Change wake message…". Where the
- * commit cannot be snoozed on (live, no commits), `change` only saves it.
+ * "Days after deploy…": how long after the deploy to wake, asked until it
+ * reads as a wait (`parseWait`); null when the reader cancelled.
+ */
+async function askWait(at: World, sessionId: string): Promise<number | null> {
+  let text = "2";
+  let problem = "";
+  for (;;) {
+    const answer = await at.api.dialog({
+      sessionId,
+      title: "Snooze until days after deploy",
+      description: `${problem}How long after the deploy to wake this session: a number of days, or with a unit.`,
+      text,
+      rows: 1,
+      hint: "2 = two days · 1.5 · 3d · 12h · 90m — at most 60 days.",
+      confirm: "Next",
+    });
+    if (answer === null) return null;
+    const ms = parseWait(answer);
+    if (ms !== null) return ms;
+    text = answer;
+    problem = `"${answer.trim()}" is not a wait. `;
+  }
+}
+
+/**
+ * Snooze the session until its commit is live, and `delayMs` after. The wake
+ * message is the standing one when saved, else asked for (`wake-message.ts`);
+ * `change` always asks, on the standing message — the chip's "Change wake
+ * message…". Where the commit cannot be snoozed on (live, no commits),
+ * `change` only saves it.
  */
 async function snoozeUntilDeployed(
   at: World,
   snapshot: Snapshot,
   sessionId: string,
+  delayMs: number,
   change = false,
 ): Promise<string | undefined> {
   const row = snapshot.sessions.find((entry) => entry.id === sessionId);
   if (row === undefined) throw new Error(`No ODI session ${sessionId}`);
   const sha8 = short(row.sha);
+  const when = delayMs === 0 ? "once" : `${waitText(delayMs)} after`;
   const message = await wakeMessage(
     at.state,
     (spec) => at.api.dialog(spec),
     {
       sessionId,
-      title: `Snooze until ${sha8} is live`,
-      description: `Wakes this session with the message below once prod's x-app-version contains ${sha8}.`,
+      title: `Snooze ${snoozeLabel(row.sha, delayMs).replace("Until", "until")}`,
+      description: `Wakes this session with the message below ${when} prod's x-app-version contains ${sha8}.`,
       rows: 10,
       hint: "{sha} and {deployed_at} are filled in at wake time.",
       confirm: "Snooze",
@@ -235,10 +305,10 @@ async function snoozeUntilDeployed(
   );
   if (message === null) return undefined;
   const snoozable = row.state === "waiting";
-  if (snoozable) queue(at, { sessionId: row.id, sha: row.sha, message });
+  if (snoozable) queue(at, { sessionId: row.id, sha: row.sha, message, delayMs });
   await writeState(at.api.folder, at.state);
   show(at);
-  if (snoozable) return `Snoozed until ${sha8} is live.`;
+  if (snoozable) return `Snoozed ${snoozeLabel(row.sha, delayMs).replace("Until", "until")}.`;
   return at.state.wakeMessage === null ? "Wake message cleared." : "Wake message saved.";
 }
 
