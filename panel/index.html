@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Undeployed</title>
+    <link rel="stylesheet" href="style.css" />
+    <script>
+      // Before the first paint: the window says light or dark in the query.
+      if (new URLSearchParams(location.search).get("theme") === "dark") {
+        document.documentElement.classList.add("dark");
+      }
+    </script>
+  </head>
+  <body>
+    <div class="app">
+      <div class="bar">
+        <h1 id="title">Undeployed</h1>
+        <span class="grow"></span>
+        <span class="status" id="status" aria-live="polite">Reading…</span>
+      </div>
+      <p class="prod" id="prod"></p>
+      <p class="error" id="error" hidden></p>
+      <p class="note" id="note"></p>
+      <div id="groups"></div>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

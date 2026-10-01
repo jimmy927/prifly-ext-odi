@@ -1,0 +1,16 @@
+{
+  "name": "prifly-ext-odi",
+  "private": true,
+  "type": "module",
+  "description": "A prifly extension: whether each ODI session's commit is live on prod, snooze a session until it is, and what is waiting to be deployed.",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "check": "biome check ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.5.14",
+    "@types/bun": "^1.1.14",
+    "typescript": "^7.0.2"
+  }
+}

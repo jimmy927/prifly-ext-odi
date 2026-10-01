@@ -1,0 +1,19 @@
+{
+  "id": "odi",
+  "name": "ODI deploys",
+  "description": "Whether each ODI session's commit is live on prod, a snooze that wakes the session once it is, and the commits waiting to be deployed.",
+  "version": "0.1.0",
+  "main": "index.ts",
+  "bin": "bin",
+  "prompt": "prompt.md",
+  "panels": [
+    {
+      "id": "undeployed",
+      "label": "Undeployed",
+      "icon": "cloud",
+      "description": "The commits on master that prod does not run yet, by the session that made them",
+      "folder": "panel",
+      "page": "index.html"
+    }
+  ]
+}

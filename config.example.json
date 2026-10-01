@@ -1,0 +1,5 @@
+{
+  "healthcheckUrl": "https://odi.artemisrec.com/api/v2/healthcheck/",
+  "repo": "artemisrec/odi",
+  "refreshSeconds": 60
+}

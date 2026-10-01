@@ -1,0 +1,81 @@
+/**
+ * What this extension keeps between runs, in two files beside it, neither in
+ * git: `config.json` (all optional, see `config.example.json`) and
+ * `state.json` (when prod first contained each commit, the snoozes waiting for
+ * a deploy, and the prod commit last seen).
+ */
+
+import { join } from "node:path";
+import type { Snooze } from "./queue";
+import { parseSnooze } from "./queue";
+
+export type Config = { healthcheckUrl: string; repo: string; refreshSeconds: number };
+
+export type State = {
+  /** Commit → epoch ms the poll first saw prod contain it. */
+  liveSince: Record<string, number>;
+  snoozes: Snooze[];
+  /** The prod commit last seen, and when the poll saw it change; `since` null if it only ever saw it. */
+  prod: { sha: string; since: number | null } | null;
+  /** An ODI checkout's git dir, remembered for when no ODI session is open. */
+  repoDir: string;
+};
+
+export const DEFAULTS: Config = {
+  healthcheckUrl: "https://odi.artemisrec.com/api/v2/healthcheck/",
+  repo: "artemisrec/odi",
+  refreshSeconds: 60,
+};
+
+export function parseConfig(raw: unknown): Config {
+  const given = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const text = (key: keyof Config, fallback: string): string => {
+    const value = given[key];
+    return typeof value === "string" && value !== "" ? value : fallback;
+  };
+  const seconds = given["refreshSeconds"];
+  return {
+    healthcheckUrl: text("healthcheckUrl", DEFAULTS.healthcheckUrl),
+    repo: text("repo", DEFAULTS.repo),
+    refreshSeconds: typeof seconds === "number" && seconds >= 5 ? seconds : DEFAULTS.refreshSeconds,
+  };
+}
+
+export function parseState(raw: unknown): State {
+  const given = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const liveSince: Record<string, number> = {};
+  const live = given["liveSince"];
+  if (typeof live === "object" && live !== null) {
+    for (const [sha, at] of Object.entries(live)) if (typeof at === "number") liveSince[sha] = at;
+  }
+  const snoozes = Array.isArray(given["snoozes"])
+    ? given["snoozes"].flatMap((entry) => parseSnooze(entry) ?? [])
+    : [];
+  const prod = given["prod"] as Record<string, unknown> | null | undefined;
+  return {
+    liveSince,
+    snoozes,
+    prod:
+      prod !== null && prod !== undefined && typeof prod["sha"] === "string"
+        ? { sha: prod["sha"], since: typeof prod["since"] === "number" ? prod["since"] : null }
+        : null,
+    repoDir: typeof given["repoDir"] === "string" ? given["repoDir"] : "",
+  };
+}
+
+async function readJson(path: string): Promise<unknown> {
+  const file = Bun.file(path);
+  return (await file.exists()) ? await file.json() : {};
+}
+
+export async function readConfig(folder: string): Promise<Config> {
+  return parseConfig(await readJson(join(folder, "config.json")));
+}
+
+export async function readState(folder: string): Promise<State> {
+  return parseState(await readJson(join(folder, "state.json")));
+}
+
+export async function writeState(folder: string, state: State): Promise<void> {
+  await Bun.write(join(folder, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+}

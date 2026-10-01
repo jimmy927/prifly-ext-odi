@@ -1,0 +1,84 @@
+/** Read-only git, plus the one fetch. Every function takes the checkout to run in. */
+
+import type { Commit, Introduced } from "./grouping";
+
+async function run(
+  cwd: string,
+  args: string[],
+): Promise<{ code: number; out: string; err: string }> {
+  const child = Bun.spawn(["git", "-C", cwd, ...args], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { code, out: out.trim(), err: err.trim() };
+}
+
+async function ok(cwd: string, args: string[]): Promise<string> {
+  const { code, out, err } = await run(cwd, args);
+  if (code !== 0) throw new Error(`git ${args.join(" ")} failed (${code}): ${err}`);
+  return out;
+}
+
+export function head(cwd: string): Promise<string> {
+  return ok(cwd, ["rev-parse", "HEAD"]);
+}
+
+export function subject(cwd: string, sha: string): Promise<string> {
+  return ok(cwd, ["log", "-1", "--format=%s", sha]);
+}
+
+/** The one place all worktrees of a checkout share; a fetch there serves every one. */
+export async function commonDir(cwd: string): Promise<string | null> {
+  const { code, out } = await run(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  return code === 0 ? out : null;
+}
+
+export async function originUrl(cwd: string): Promise<string | null> {
+  const { code, out } = await run(cwd, ["remote", "get-url", "origin"]);
+  return code === 0 ? out : null;
+}
+
+export async function fetchMaster(cwd: string): Promise<void> {
+  await ok(cwd, ["fetch", "--quiet", "origin", "master"]);
+}
+
+/** `git merge-base --is-ancestor`: 0 yes, 1 no; anything else (a commit this checkout lacks) throws. */
+export async function isAncestor(cwd: string, ancestor: string, of: string): Promise<boolean> {
+  const { code, err } = await run(cwd, ["merge-base", "--is-ancestor", ancestor, of]);
+  if (code === 0) return true;
+  if (code === 1) return false;
+  throw new Error(`git merge-base --is-ancestor ${ancestor} ${of} failed (${code}): ${err}`);
+}
+
+export async function countBetween(cwd: string, from: string, to: string): Promise<number> {
+  return Number(await ok(cwd, ["rev-list", "--count", `${from}..${to}`]));
+}
+
+/** Newest first. */
+export async function commitsBetween(cwd: string, from: string, to: string): Promise<Commit[]> {
+  const out = await ok(cwd, ["log", "--format=%H%x1f%an%x1f%s%x1f%cI", `${from}..${to}`]);
+  return out === ""
+    ? []
+    : out.split("\n").map((line) => {
+        const [sha = "", author = "", subject = "", date = ""] = line.split("\x1f");
+        return { sha, author, subject, date };
+      });
+}
+
+/** Each first-parent step between from and to, with the commits it brought in. */
+export async function stepsBetween(cwd: string, from: string, to: string): Promise<Introduced[]> {
+  const list = await ok(cwd, ["rev-list", "--first-parent", `${from}..${to}`]);
+  if (list === "") return [];
+  return Promise.all(
+    list.split("\n").map(async (sha) => {
+      const brought = await ok(cwd, ["rev-list", sha, `^${sha}^1`]);
+      return { sha, commits: brought === "" ? [] : brought.split("\n") };
+    }),
+  );
+}

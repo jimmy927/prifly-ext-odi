@@ -1,0 +1,102 @@
+/* The window's own tokens arrive in a `prifly-look` message (app.js) and
+   override these; these are what the page wears until then. */
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --fg: #16181d;
+  --card: #ffffff;
+  --muted: #f3f4f6;
+  --muted-fg: #6b7280;
+  --border: #e3e5e9;
+  --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --critical: #e0443a;
+}
+:root.dark {
+  color-scheme: dark;
+  --bg: #111317;
+  --fg: #eceef2;
+  --card: #16191e;
+  --muted: #1d2127;
+  --muted-fg: #9097a2;
+  --border: #2a2f37;
+  --critical: #e5584f;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px / 1.45 var(--font);
+}
+.app {
+  padding: 14px 18px 24px;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+h1 {
+  font-size: 16px;
+  margin: 0;
+  font-weight: 600;
+}
+h2 {
+  font-size: 13px;
+  margin: 0;
+  font-weight: 600;
+}
+.grow {
+  flex: 1;
+}
+.status,
+.muted,
+.note {
+  color: var(--muted-fg);
+}
+.status {
+  font-size: 12px;
+}
+.error {
+  color: var(--critical);
+}
+code,
+.sha {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+a {
+  color: inherit;
+}
+.card {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 8px;
+  margin: 12px 0;
+  overflow: hidden;
+}
+.card header {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 12px;
+  background: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.row {
+  display: flex;
+  gap: 12px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+}
+.row:first-of-type {
+  border-top: 0;
+}
+.row .subject {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
