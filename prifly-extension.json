@@ -6,6 +6,7 @@
   "main": "index.ts",
   "bin": "bin",
   "prompt": "prompt.md",
+  "snooze": [{ "id": "deployed", "label": "Until deployed", "icon": "cloud" }],
   "panels": [
     {
       "id": "undeployed",

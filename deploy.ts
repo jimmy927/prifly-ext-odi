@@ -3,7 +3,10 @@
  * the wake-up message, and the chip that says it.
  */
 
-import type { Decoration, DecorationAction } from "./prifly-api";
+import type { Decoration, DecorationAction, SnoozeOption } from "./prifly-api";
+
+/** The manifest's `snooze` entry: "Until deployed" in a session's Snooze submenu. */
+export const SNOOZE_ENTRY = "deployed";
 
 export type DeployState = "no-commits" | "unmerged" | "waiting" | "live";
 
@@ -131,4 +134,17 @@ export function deployChip(input: ChipInput): Decoration {
   const label =
     input.liveSince === undefined ? "Live" : `Live since ${cetTime(input.liveSince)} CET`;
   return { ...base, label, tone: "good", details: [commit, `Prod runs ${short(prodSha)}`] };
+}
+
+/**
+ * The "Until deployed" entry of a session's Snooze submenu: choosable only
+ * while the commit waits for a deploy and no such snooze is pending; the
+ * detail is the short commit, or why it is not.
+ */
+export function snoozeOption(state: DeployState, snoozed: boolean, sha: string): SnoozeOption {
+  const id = SNOOZE_ENTRY;
+  if (snoozed) return { id, enabled: false, detail: "snoozed" };
+  if (state === "waiting") return { id, enabled: true, detail: short(sha) };
+  const detail = { "no-commits": "no commits yet", unmerged: "not merged", live: "live" }[state];
+  return { id, enabled: false, detail };
 }

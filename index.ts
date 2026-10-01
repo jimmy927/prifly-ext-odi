@@ -13,17 +13,18 @@ import { watch } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import {
   cetDateTime,
-  chipKey,
   DEFAULT_MESSAGE,
   deployChip,
   fillMessage,
+  SNOOZE_ENTRY,
   sessionOfKey,
   short,
+  snoozeOption,
 } from "./deploy";
 import * as git from "./git";
 import { openBrowser } from "./open-browser";
 import { commitUrl, poll, type Snapshot } from "./poll";
-import type { Decoration, ExtensionApi, PanelRequest } from "./prifly-api";
+import type { Decoration, ExtensionApi, PanelRequest, SnoozeOption } from "./prifly-api";
 import { drain, queueDir, type Snooze } from "./queue";
 import { type Config, readConfig, readState, type State, writeState } from "./state";
 
@@ -165,6 +166,18 @@ function show(at: World): void {
     url: snapshot.compareUrl,
   };
   at.api.show(bySession, [total]);
+  at.api.snoozeOptions(snoozeOptions(at, snapshot));
+}
+
+/** "Until deployed" for every ODI session: choosable only while its commit waits for a deploy. */
+function snoozeOptions(at: World, snapshot: Snapshot): Record<string, SnoozeOption[]> {
+  const snoozed = new Set(at.state.snoozes.map((entry) => entry.sessionId));
+  return Object.fromEntries(
+    snapshot.sessions.map((row) => [
+      row.id,
+      [snoozeOption(row.state, snoozed.has(row.id), row.sha)],
+    ]),
+  );
 }
 
 export async function action(key: string, actionId: string): Promise<string | undefined> {
@@ -176,11 +189,29 @@ export async function action(key: string, actionId: string): Promise<string | un
     return `Opened ${snapshot.compareUrl}`;
   }
   if (actionId !== "snooze") throw new Error(`Nothing to do for ${actionId}`);
-  const row = snapshot.sessions.find((entry) => chipKey(entry.id) === key);
-  if (row === undefined) throw new Error(`No ODI session for ${key}`);
+  return snoozeUntilDeployed(at, snapshot, sessionOfKey(key));
+}
+
+/** The Snooze submenu's "Until deployed": the same flow as the chip's "Snooze until deployed". */
+export async function snooze(entryId: string, sessionId: string): Promise<void> {
+  const at = here();
+  const snapshot = at.snapshot;
+  if (snapshot === null) throw new Error("Prod has not been read yet.");
+  if (entryId !== SNOOZE_ENTRY) throw new Error(`Nothing to do for ${entryId}`);
+  await snoozeUntilDeployed(at, snapshot, sessionId);
+}
+
+/** Ask for the wake message, then snooze the session until its commit is live; the words to say. */
+async function snoozeUntilDeployed(
+  at: World,
+  snapshot: Snapshot,
+  sessionId: string,
+): Promise<string | undefined> {
+  const row = snapshot.sessions.find((entry) => entry.id === sessionId);
+  if (row === undefined) throw new Error(`No ODI session ${sessionId}`);
   const sha8 = short(row.sha);
   const message = await at.api.dialog({
-    sessionId: sessionOfKey(key),
+    sessionId,
     title: `Snooze until ${sha8} is live`,
     description: `Wakes this session with the message below once prod's x-app-version contains ${sha8}.`,
     text: DEFAULT_MESSAGE,
@@ -192,6 +223,7 @@ export async function action(key: string, actionId: string): Promise<string | un
   if (message === null) return undefined;
   queue(at, { sessionId: row.id, sha: row.sha, message });
   await writeState(at.api.folder, at.state);
+  show(at);
   return `Snoozed until ${sha8} is live.`;
 }
 

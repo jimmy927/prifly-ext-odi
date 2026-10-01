@@ -10,6 +10,7 @@ import {
   deployState,
   fillMessage,
   sawDeploy,
+  snoozeOption,
 } from "../deploy";
 import * as git from "../git";
 import { groupCommits } from "../grouping";
@@ -216,4 +217,29 @@ test("parseSnooze rejects what is not a request", () => {
   });
   expect(parseSnooze({ sessionId: "", sha: "a", message: "m" })).toBeNull();
   expect(parseSnooze(null)).toBeNull();
+});
+
+describe("snoozeOption", () => {
+  const sha = "83b9e407aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  test("waiting for a deploy is choosable and shows the short commit", () =>
+    expect(snoozeOption("waiting", false, sha)).toEqual({
+      id: "deployed",
+      enabled: true,
+      detail: "83b9e407",
+    }));
+  test("every other state is greyed with its reason", () => {
+    expect(snoozeOption("unmerged", false, sha)).toEqual({
+      id: "deployed",
+      enabled: false,
+      detail: "not merged",
+    });
+    expect(snoozeOption("no-commits", false, sha).detail).toBe("no commits yet");
+    expect(snoozeOption("live", false, sha)).toMatchObject({ enabled: false, detail: "live" });
+  });
+  test("already snoozed until deployed is greyed as snoozed", () =>
+    expect(snoozeOption("waiting", true, sha)).toEqual({
+      id: "deployed",
+      enabled: false,
+      detail: "snoozed",
+    }));
 });

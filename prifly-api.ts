@@ -82,6 +82,13 @@ export type Decoration = {
   launcher?: string | undefined;
 };
 
+/**
+ * What the extension says about one of its Snooze entries (manifest `snooze`)
+ * on one session: `enabled` false greys it out; `detail` is the muted text on
+ * its right — a short commit when choosable, the reason when not.
+ */
+export type SnoozeOption = { id: string; enabled: boolean; detail: string };
+
 /** A column of a board, in the order the board has them. */
 export type LaunchColumn = { id: string; name: string };
 
@@ -347,6 +354,12 @@ export type ExtensionApi = {
    */
   show(bySession: Record<string, Decoration[]>, unclaimed: Decoration[]): void;
   /**
+   * Replace the extension's entries in each session's Snooze submenu, the
+   * whole map each time. Keyed like `show`'s `bySession`; an entry the manifest
+   * declares but a session's list leaves out is not offered on that session.
+   */
+  snoozeOptions(bySession: Record<string, SnoozeOption[]>): void;
+  /**
    * Make the launcher `launchId`'s button glow in `tone`'s colour, `hint`
    * added to its hover — something waiting behind it, such as open errors.
    * Null puts it out.
@@ -457,6 +470,8 @@ export type ExtensionModule = {
    * which session is its. Only for a launch the reader went through with.
    */
   launched?: (launchId: string, key: string, sessionId: string) => void | Promise<void>;
+  /** The reader chose the Snooze entry `entryId` on that session; only called while its option is enabled. */
+  snooze?: (entryId: string, sessionId: string) => void | Promise<void>;
   /** An item from a chip's menu, by the decoration's `key`; what it returns is said to the reader. */
   action?: (key: string, actionId: string) => string | undefined | Promise<string | undefined>;
   /**
