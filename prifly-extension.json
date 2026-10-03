@@ -16,7 +16,7 @@
   "panels": [
     {
       "id": "undeployed",
-      "label": "Undeployed",
+      "label": "Deploys",
       "icon": "cloud",
       "description": "The commits on master that prod does not run yet, by the session that made them",
       "folder": "panel",

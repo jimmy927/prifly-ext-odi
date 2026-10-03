@@ -196,10 +196,11 @@ function show(at: World): void {
   const total: Decoration = {
     key: "undeployed",
     icon: "cloud",
-    label: `${snapshot.count} undeployed`,
+    label: snapshot.count === 0 ? "All deployed" : `${snapshot.count} undeployed`,
     tone: snapshot.count === 0 ? "good" : "warning",
     details: [`Prod runs ${short(snapshot.prodSha)}`],
     url: snapshot.compareUrl,
+    panel: "undeployed",
   };
   at.api.show(bySession, [total]);
   at.api.snoozeOptions(snoozeOptions(at, snapshot));
