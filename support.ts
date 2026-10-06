@@ -139,7 +139,8 @@ export function supportChips(at: Support): Record<string, Decoration[]> {
 function chip(at: Support, row: SupportSummary): Decoration {
   return {
     key: `${CHIP}${row.id}`,
-    icon: "link",
+    // An older prifly without it draws its "dot" fallback.
+    icon: "life-buoy",
     label: `${statusName(row.effective_status)}: #${row.id} ${short(ticketName(row), 40)}`,
     tone: toneOf(row.effective_status),
     details: [
