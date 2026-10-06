@@ -34,6 +34,7 @@ import { openBrowser } from "./open-browser";
 import { commitUrl, poll, type Snapshot } from "./poll";
 import type { Decoration, ExtensionApi, PanelRequest, SnoozeOption } from "./prifly-api";
 import { drain, queueDir, type Snooze } from "./queue";
+import { watchBranches } from "./ref-watch";
 import { type Config, readConfig, readState, type State, writeState } from "./state";
 import { wakeMessage } from "./wake-message";
 
@@ -44,6 +45,11 @@ type World = {
   snapshot: Snapshot | null;
   error: string | null;
   running: boolean;
+  /** A tick was asked for while one ran: it runs once more when that one ends. */
+  again: boolean;
+  /** The git dir whose branches `unwatchBranches` stops following; "" for none. */
+  watchedRepo: string;
+  unwatchBranches: () => void;
 };
 
 let world: World | null = null;
@@ -56,6 +62,9 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     snapshot: null,
     error: null,
     running: false,
+    again: false,
+    watchedRepo: "",
+    unwatchBranches: () => undefined,
   };
   world = current;
   await mkdir(queueDir(api.folder), { recursive: true });
@@ -66,13 +75,32 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
   return () => {
     clearInterval(timer);
     watcher.close();
+    current.unwatchBranches();
     world = null;
   };
 }
 
+/**
+ * A commit or a land in the ODI checkout is polled for a moment later, not at
+ * the next timer tick, so the chip and the snooze entries follow it at once.
+ */
+function followBranches(at: World): void {
+  const repoDir = at.state.repoDir;
+  if (repoDir === at.watchedRepo) return;
+  at.unwatchBranches();
+  at.watchedRepo = repoDir;
+  at.unwatchBranches =
+    repoDir === "" ? () => undefined : watchBranches(repoDir, () => void tick(at));
+}
+
 async function tick(at: World): Promise<void> {
-  if (at.running) return;
+  if (at.running) {
+    // Whatever asked for this one changed after the running poll read it.
+    at.again = true;
+    return;
+  }
   at.running = true;
+  at.again = false;
   try {
     for (const request of await drain(at.api.folder)) queue(at, request);
     const { snapshot, prod, repoDir } = await poll(
@@ -84,6 +112,7 @@ async function tick(at: World): Promise<void> {
     at.snapshot = snapshot;
     at.error = null;
     at.state.repoDir = repoDir;
+    followBranches(at);
     await wake(at, prod, repoDir);
     prune(at);
     show(at);
@@ -95,6 +124,7 @@ async function tick(at: World): Promise<void> {
   } finally {
     await writeState(at.api.folder, at.state);
     at.running = false;
+    if (at.again) void tick(at);
   }
 }
 
