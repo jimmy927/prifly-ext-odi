@@ -29,6 +29,7 @@ export type DecorationIcon =
   | "bug-off"
   | "trello"
   | "life-buoy"
+  | "artemis"
   | "dot";
 
 /**

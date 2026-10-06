@@ -17,7 +17,7 @@
     {
       "id": "support",
       "label": "From an ODI support ticket…",
-      "icon": "life-buoy",
+      "icon": "artemis",
       "description": "The /support queue. Logging in lives here too. The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
       "searchPlaceholder": "Filter by title, reporter, group or #id…"
     }
