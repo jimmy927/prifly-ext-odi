@@ -80,6 +80,12 @@ export type Decoration = {
    * are several.
    */
   launcher?: string | undefined;
+  /**
+   * The `id` of one of this extension's own panels (manifest `panels`) that
+   * the item is the state of. Only for the `unclaimed` items of `show`: the
+   * status bar then draws that panel's button instead of a chip.
+   */
+  panel?: string | undefined;
 };
 
 /**
