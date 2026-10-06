@@ -43,6 +43,11 @@ export function parseConfig(raw: unknown): Config {
   };
 }
 
+/** ODI's own address, from where its healthcheck is: "https://odi.artemisrec.com". */
+export function odiBase(config: Config): string {
+  return new URL(config.healthcheckUrl).origin;
+}
+
 /** A saved non-empty string, or null. */
 function savedText(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;

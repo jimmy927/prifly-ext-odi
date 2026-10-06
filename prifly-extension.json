@@ -1,7 +1,7 @@
 {
   "id": "odi",
   "name": "ODI deploys",
-  "description": "Whether each ODI session's commit is live on prod, a snooze that wakes the session once it is, and the commits waiting to be deployed.",
+  "description": "Whether each ODI session's commit is live on prod, a snooze that wakes the session once it is, the commits waiting to be deployed, and sessions started from /support tickets.",
   "version": "0.1.0",
   "main": "index.ts",
   "bin": "bin",
@@ -12,6 +12,15 @@
     { "id": "deployed-1h", "label": "1 h after deploy", "icon": "cloud" },
     { "id": "deployed-1d", "label": "1 day after deploy", "icon": "cloud" },
     { "id": "deployed-custom", "label": "Custom delay after deploy…", "icon": "cloud" }
+  ],
+  "launch": [
+    {
+      "id": "support",
+      "label": "From an ODI support ticket…",
+      "icon": "link",
+      "description": "The /support queue. Logging in lives here too. The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
+      "searchPlaceholder": "Filter by title, reporter, group or #id…"
+    }
   ],
   "panels": [
     {

@@ -7,6 +7,9 @@
  * session with a message that asks it to check Loki, Sentry and the prod DB.
  * `odi-snooze-until-deployed` (bin/) does the same from inside a session. The
  * Undeployed window lists what master has that prod does not, by session.
+ *
+ * "From an ODI support ticket…" (`support.ts`) starts a session from a /support
+ * ticket, and keeps the ticket on that session's banner beside its deploy chip.
  */
 
 import { watch } from "node:fs";
@@ -32,10 +35,35 @@ import {
 import * as git from "./git";
 import { openBrowser } from "./open-browser";
 import { commitUrl, poll, type Snapshot } from "./poll";
-import type { Decoration, ExtensionApi, PanelRequest, SnoozeOption } from "./prifly-api";
+import type {
+  Decoration,
+  ExtensionApi,
+  Launch,
+  LaunchBoard,
+  LaunchChoice,
+  LaunchItem,
+  PanelRequest,
+  SnoozeOption,
+} from "./prifly-api";
 import { drain, queueDir, type Snooze } from "./queue";
 import { watchBranches } from "./ref-watch";
-import { type Config, readConfig, readState, type State, writeState } from "./state";
+import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
+import {
+  checkoutOf,
+  hasLinks,
+  isSupportChip,
+  loadSupport,
+  pruneLinks,
+  reloadSupport,
+  type Support,
+  supportAction,
+  supportChips,
+  supportChoices,
+  supportLaunch,
+  supportLaunched,
+  supportMove,
+  supportOpen,
+} from "./support";
 import { wakeMessage } from "./wake-message";
 
 type World = {
@@ -50,14 +78,17 @@ type World = {
   /** The git dir whose branches `unwatchBranches` stops following; "" for none. */
   watchedRepo: string;
   unwatchBranches: () => void;
+  /** The support-ticket launcher and the tickets on banners. */
+  support: Support;
 };
 
 let world: World | null = null;
 
 export async function activate(api: ExtensionApi): Promise<() => void> {
+  const config = await readConfig(api.folder);
   const current: World = {
     api,
-    config: await readConfig(api.folder),
+    config,
     state: await readState(api.folder),
     snapshot: null,
     error: null,
@@ -65,6 +96,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     again: false,
     watchedRepo: "",
     unwatchBranches: () => undefined,
+    support: await loadSupport(api, odiBase(config), () => show(current)),
   };
   world = current;
   await mkdir(queueDir(api.folder), { recursive: true });
@@ -103,6 +135,7 @@ async function tick(at: World): Promise<void> {
   at.again = false;
   try {
     for (const request of await drain(at.api.folder)) queue(at, request);
+    await refreshSupport(at);
     const { snapshot, prod, repoDir } = await poll(
       at.config,
       at.state,
@@ -126,6 +159,23 @@ async function tick(at: World): Promise<void> {
     at.running = false;
     if (at.again) void tick(at);
   }
+}
+
+/**
+ * The tickets on banners, read again; a failure is logged and the chips keep
+ * what was last seen. Apart from the deploy poll, so neither stops the other.
+ */
+async function refreshSupport(at: World): Promise<void> {
+  if (!hasLinks(at.support)) return;
+  try {
+    await pruneLinks(at.support);
+    await reloadSupport(at.support);
+  } catch (caught) {
+    at.api.log("support_refresh_failed", {
+      message: caught instanceof Error ? caught.message : String(caught),
+    });
+  }
+  show(at);
 }
 
 /** A snooze, taken from the chip or from the tool: the session sleeps until its commit is live, and its delay after. */
@@ -205,10 +255,14 @@ function prune(at: World): void {
 
 function show(at: World): void {
   const snapshot = at.snapshot;
-  if (snapshot === null) return;
-  const bySession: Record<string, Decoration[]> = {};
+  const bySession: Record<string, Decoration[]> = supportChips(at.support);
+  if (snapshot === null) {
+    at.api.show(bySession, []);
+    return;
+  }
   for (const row of snapshot.sessions) {
     bySession[row.id] = [
+      ...(bySession[row.id] ?? []),
       deployChip({
         sessionId: row.id,
         state: row.state,
@@ -251,6 +305,9 @@ function snoozeOptions(at: World, snapshot: Snapshot): Record<string, SnoozeOpti
 
 export async function action(key: string, actionId: string): Promise<string | undefined> {
   const at = here();
+  // A ticket's menu, on its chip or on its card on the board.
+  if (isSupportChip(key) || actionId.startsWith("status:"))
+    return supportAction(at.support, key, actionId);
   const snapshot = at.snapshot;
   if (snapshot === null) throw new Error("Prod has not been read yet.");
   if (actionId === "log") {
@@ -389,6 +446,34 @@ export function panel(_panelId: string, request: PanelRequest): unknown {
       })),
     })),
   };
+}
+
+/** The support-ticket launcher's board: the login row until there is a token. */
+export function choices(_launchId: string, query: string): Promise<LaunchChoice[] | LaunchBoard> {
+  return supportChoices(here().support, query);
+}
+
+export function open(_launchId: string, key: string): Promise<LaunchItem> {
+  return supportOpen(here().support, key);
+}
+
+export function move(_launchId: string, key: string, column: string): Promise<void> {
+  return supportMove(here().support, key, column);
+}
+
+/** A ticket's session starts in the ODI checkout this extension already follows. */
+export function launch(
+  _launchId: string,
+  key: string,
+  input: string,
+  how?: { again: boolean },
+): Promise<Launch> {
+  const at = here();
+  return supportLaunch(at.support, key, input, how?.again === true, checkoutOf(at.state.repoDir));
+}
+
+export function launched(_launchId: string, key: string, sessionId: string): Promise<void> {
+  return supportLaunched(here().support, key, sessionId);
 }
 
 function here(): World {
