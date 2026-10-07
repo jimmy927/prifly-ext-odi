@@ -9,12 +9,14 @@
  * ODI checkout. The ticket then rides on that session's banner, where its menu
  * sets its status.
  *
- * Logging in is one row: paste a DRF token of a staff account. It is checked
- * against ODI before it is kept, in `auth.json` beside this file, readable
- * only by its owner. Which session came from which ticket is `support.json`.
+ * There is no login. The queue is read with the support API key in prifly's
+ * Vault: an api-token entry `odi-support-api-key` at level 1, issued from
+ * Artemis Web → Settings → API keys and named under `vault` in the manifest.
+ * It is read from the Vault for every call and never kept. Without it, or
+ * when Artemis Web refuses it, the board is one row saying what to do in the
+ * Vault. Which session came from which ticket is `support.json`.
  */
 
-import { chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
   Decoration,
@@ -28,8 +30,9 @@ import type {
 import {
   attachment,
   type Creds,
-  check,
   handoff,
+  KeyForbidden,
+  KeyRefused,
   queue,
   SETTABLE,
   STATUSES,
@@ -56,7 +59,21 @@ const LAUNCHER = "support";
 /** A chip's key: the ticket's number behind this, so the deploy chip's keys never collide with it. */
 const CHIP = "support:";
 
-const KEYS = { token: "setup:odi-token", logout: "setup:odi-log-out" } as const;
+/** The Vault entry the support API key is read from; the manifest names it under `vault`. */
+export const VAULT_ENTRY = "odi-support-api-key";
+
+/** The one row of the board while there is no usable key. */
+const SETUP_KEY = "setup:odi-vault-key";
+
+/** There is no key to read: no such Vault entry, or this prifly has no Vault. */
+export class KeyMissing extends Error {
+  constructor() {
+    super(MISSING_TEXT);
+  }
+}
+
+const MISSING_TEXT =
+  "Add the support API key to prifly's Vault as an api-token entry named odi-support-api-key at level 1. Issue it from Artemis Web → Settings → API keys.";
 
 /** Big enough for a phone screenshot, small enough for a frame on the socket. */
 const PICTURE_LIMIT = 4_000_000;
@@ -71,7 +88,6 @@ export type Support = {
   api: ExtensionApi;
   /** ODI's address, "https://odi.artemisrec.com". */
   base: string;
-  token: string | null;
   saved: Saved;
   tickets: SupportSummary[];
   /** Asked for again whenever the board or a chip changes. */
@@ -83,40 +99,37 @@ export async function loadSupport(
   base: string,
   redraw: () => void,
 ): Promise<Support> {
-  const auth = (await Bun.file(join(api.folder, "auth.json"))
-    .json()
-    .catch(() => null)) as { token?: string } | null;
   const saved = (await Bun.file(join(api.folder, "support.json"))
     .json()
     .catch(() => null)) as Partial<Saved> | null;
   return {
     api,
     base,
-    token: auth?.token ?? null,
     saved: { links: saved?.links ?? {} },
     tickets: [],
     redraw,
   };
 }
 
-function creds(at: Support): Creds {
-  if (at.token === null) throw new Error("Not logged in to ODI.");
-  return { base: at.base, token: at.token };
+/** The key, read from the Vault now: never kept, so a replaced or removed entry takes effect at once. */
+async function creds(at: Support): Promise<Creds> {
+  const token = (await at.api.vault?.read(VAULT_ENTRY))?.trim();
+  if (token === undefined || token === "") throw new KeyMissing();
+  return { base: at.base, token };
 }
 
 async function save(at: Support): Promise<void> {
   await Bun.write(join(at.api.folder, "support.json"), `${JSON.stringify(at.saved, null, 2)}\n`);
 }
 
-/** The queue as it is now; what was last seen stays when ODI cannot be asked. */
+/** The queue as it is now; what was last seen stays when Artemis Web cannot be asked. */
 export async function reloadSupport(at: Support): Promise<void> {
-  if (at.token === null) return;
-  at.tickets = await queue(creds(at));
+  at.tickets = await queue(await creds(at));
 }
 
 /**
  * Whether there is anything on a banner that wants the queue kept fresh. Without
- * one, ODI is asked only when the board is opened: an enabled extension with
+ * one, Artemis Web is asked only when the board is opened: an enabled extension with
  * nothing to show should not ask every minute.
  */
 export function hasLinks(at: Support): boolean {
@@ -170,41 +183,34 @@ export function isSupportChip(key: string): boolean {
   return key.startsWith(CHIP);
 }
 
-/** The board: the login row until there is a token, then a column per status. */
+/** The board: a column per status, or the one row that says what is wrong with the key. */
 export async function supportChoices(
   at: Support,
   query: string,
 ): Promise<LaunchChoice[] | LaunchBoard> {
-  if (at.token === null) return [loginRow()];
-  await reloadSupport(at);
+  try {
+    await reloadSupport(at);
+  } catch (caught) {
+    if (caught instanceof KeyMissing)
+      return [setupRow("Add the support API key to the Vault", MISSING_TEXT)];
+    if (caught instanceof KeyRefused)
+      return [setupRow("Artemis Web refused the support API key", caught.message)];
+    if (caught instanceof KeyForbidden)
+      return [setupRow("Artemis Web refused this call", caught.message)];
+    throw caught;
+  }
   const words = query.trim().toLowerCase();
   return {
     columns: STATUSES,
     items: at.tickets
       .filter((row) => matches(row, words))
       .map((row) => started(ticketFace(row), sessionsOf(at, String(row.id)))),
-    actions: [
-      {
-        key: KEYS.logout,
-        title: "Log out of ODI",
-        group: "prifly",
-        tone: "muted",
-        detail: at.base,
-      },
-    ],
   };
 }
 
-function loginRow(): LaunchChoice {
-  return {
-    key: KEYS.token,
-    title: "Paste your ODI API token",
-    group: "Log in",
-    detail:
-      "A DRF token of a staff account: Django admin → Auth Token → Tokens. Checked against ODI, then kept on this machine only.",
-    tone: "info",
-    input: { title: "Your ODI API token", placeholder: "40 hex characters" },
-  };
+/** A row that is not a ticket: picking it only repeats what to do. */
+function setupRow(title: string, detail: string): LaunchChoice {
+  return { key: SETUP_KEY, title, group: "Set up", detail, tone: "warning" };
 }
 
 /** A ticket that already has a session: tinted, and picking it asks first. */
@@ -229,7 +235,7 @@ function sessionsOf(at: Support, id: string): ExtensionSession[] {
 
 /** One ticket, read whole, its pictures carried across to be looked at. */
 export async function supportOpen(at: Support, key: string): Promise<LaunchItem> {
-  const auth = creds(at);
+  const auth = await creds(at);
   const full = await ticket(auth, key);
   const shown = new Map<number, string>();
   for (const message of full.messages) {
@@ -250,20 +256,20 @@ export async function supportOpen(at: Support, key: string): Promise<LaunchItem>
   return ticketItem(at.base, full, shown);
 }
 
-/** Dragged into another column: the status it names, where ODI lets a status be set. */
+/** Dragged into another column: the status it names, where Artemis Web lets a status be set. */
 export async function supportMove(at: Support, key: string, column: string): Promise<void> {
   if (!(SETTABLE as readonly string[]).includes(column)) {
     throw new Error(
-      `“${statusName(column)}” is worked out by ODI from the clock; it cannot be set by hand.`,
+      `“${statusName(column)}” is worked out by Artemis Web from the clock; it cannot be set by hand.`,
     );
   }
-  await setStatus(creds(at), key, column);
+  await setStatus(await creds(at), key, column);
   at.api.log("support_status", { ticket: key, status: column });
   await reloadSupport(at);
   at.redraw();
 }
 
-/** The login rows, or the ticket as a session's first prompt with its pictures. */
+/** The set-up row's reminder, or the ticket as a session's first prompt with its pictures. */
 export async function supportLaunch(
   at: Support,
   key: string,
@@ -271,8 +277,7 @@ export async function supportLaunch(
   again: boolean,
   cwd: string,
 ): Promise<Launch> {
-  if (key === KEYS.token) return await logIn(at, input);
-  if (key === KEYS.logout) return await logOut(at);
+  if (key === SETUP_KEY) return { prompt: "", message: MISSING_TEXT };
   const already = sessionsOf(at, key);
   if (already.length > 0 && input === "" && !again) {
     return {
@@ -283,31 +288,6 @@ export async function supportLaunch(
   return await ticketLaunch(at, key, cwd);
 }
 
-async function logIn(at: Support, input: string): Promise<Launch> {
-  const token = input.trim().replace(/^Token\s+/i, "");
-  if (!/^[A-Za-z0-9]{20,}$/.test(token))
-    throw new Error("That is not a token: paste the 40-character key.");
-  // Asked of ODI before it is kept: a token that does not work fails here, where the reader is looking.
-  await check({ base: at.base, token });
-  at.token = token;
-  const path = join(at.api.folder, "auth.json");
-  await Bun.write(path, JSON.stringify({ token }, null, 2));
-  await chmod(path, 0o600);
-  at.api.log("support_logged_in", { base: at.base });
-  await reloadSupport(at);
-  return { prompt: "", message: "Logged in to ODI." };
-}
-
-async function logOut(at: Support): Promise<Launch> {
-  await Bun.file(join(at.api.folder, "auth.json"))
-    .delete()
-    .catch(() => undefined);
-  at.token = null;
-  at.tickets = [];
-  at.redraw();
-  return { prompt: "", message: "Logged out. The token on this machine is gone." };
-}
-
 /**
  * A ticket, as a session starts from it: the hand-off as its first prompt,
  * every picture saved, and the pictures handed over with the message too —
@@ -315,7 +295,7 @@ async function logOut(at: Support): Promise<Launch> {
  * does not, on disk because that is how it looks again later.
  */
 async function ticketLaunch(at: Support, key: string, cwd: string): Promise<Launch> {
-  const auth = creds(at);
+  const auth = await creds(at);
   const [full, served] = await Promise.all([ticket(auth, key), handoff(auth, key)]);
   const folder = join(at.api.folder, "tickets", String(full.id));
   const files: string[] = [];
@@ -374,7 +354,7 @@ export async function supportAction(at: Support, key: string, actionId: string):
   const id = key.startsWith(CHIP) ? key.slice(CHIP.length) : key;
   if (!actionId.startsWith("status:")) throw new Error(`Nothing to do for ${actionId}`);
   const status = actionId.slice("status:".length);
-  await setStatus(creds(at), id, status);
+  await setStatus(await creds(at), id, status);
   at.api.log("support_status", { ticket: id, status });
   await reloadSupport(at);
   at.redraw();

@@ -448,7 +448,7 @@ export function panel(_panelId: string, request: PanelRequest): unknown {
   };
 }
 
-/** The support-ticket launcher's board: the login row until there is a token. */
+/** The support-ticket launcher's board: one row about the Vault key until there is a usable one. */
 export function choices(_launchId: string, query: string): Promise<LaunchChoice[] | LaunchBoard> {
   return supportChoices(here().support, query);
 }

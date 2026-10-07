@@ -381,7 +381,22 @@ export type DialogAnswer = { text: string; checked: boolean };
 /** A dialog with number fields, confirmed: each field's value by its `key`, clamped to its range. */
 export type DialogNumbersAnswer = DialogAnswer & { numbers: Record<string, number> };
 
+/** Added to `ExtensionApi`. Absent on an older prifly: call it as `api.vault?.read(...)`. */
+export type ExtensionVaultApi = {
+  /**
+   * The token of the vault entry `name`, an `api-token` entry the reader keeps
+   * in prifly's vault. Null when there is no such entry, it is another kind,
+   * the manifest's `vault` list does not name it, or its level is not 1.
+   */
+  read(name: string): Promise<string | null>;
+};
+
 export type ExtensionApi = {
+  /**
+   * The vault's API tokens this extension's manifest names under `vault`.
+   * Absent on a prifly host older than "extension vault".
+   */
+  vault?: ExtensionVaultApi;
   /**
    * Replace everything this extension shows. `bySession` is keyed by a
    * session id or any unique start of one (a label has room for 8 characters);

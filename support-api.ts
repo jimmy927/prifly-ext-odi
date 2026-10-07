@@ -2,9 +2,11 @@
  * ODI's support-ticket API, as the launcher reads it: the queue, one ticket
  * whole, its hand-off text, its pictures, and setting its status.
  *
- * Every call carries the reader's own DRF token (`Authorization: Token …`), a
- * staff account's, which is what lets it see every ticket rather than only the
- * ones it reported. Two of the calls are newer than some ODI deploys: the
+ * Every call carries the reader's support API key (`Authorization: Token …`),
+ * issued in Artemis Web → Settings → API keys for a staff account and kept in
+ * prifly's Vault, which is what lets it see every ticket rather than only the
+ * ones it reported. Artemis Web accepts such a key only on the support-ticket
+ * endpoints, which is everything called here. Two of the calls are newer than some ODI deploys: the
  * compact queue (`?compact=true`) and the hand-off (`/handoff/`). Where prod
  * does not have them yet the full queue and a hand-off written here
  * (`support-text.ts`) stand in.
@@ -97,15 +99,31 @@ export function ticketUrl(base: string, id: number | string): string {
   return `${base}/support/${id}`;
 }
 
+/** Artemis Web answered 401: the key was revoked, or is not one of its keys. */
+export class KeyRefused extends Error {
+  constructor() {
+    super(
+      "Artemis Web refused the support API key (revoked or wrong). Replace it in the Vault with a fresh one from Artemis Web → Settings → API keys.",
+    );
+  }
+}
+
+/** Artemis Web answered 403: not a staff account, or a call outside what the key reaches. */
+export class KeyForbidden extends Error {
+  constructor() {
+    super(
+      "Artemis Web refused this call: the key's account is not staff, or the key does not reach this part of Artemis Web. Issue a support API key from a staff account in Artemis Web → Settings → API keys.",
+    );
+  }
+}
+
 async function call(creds: Creds, path: string, init: RequestInit = {}): Promise<Response> {
   const response = await fetch(`${creds.base}${path}`, {
     ...init,
     headers: { ...init.headers, Authorization: `Token ${creds.token}`, Accept: "application/json" },
   });
-  if (response.status === 401)
-    throw new Error("ODI refused the token. Log in again with a fresh one.");
-  if (response.status === 403)
-    throw new Error("That ODI account is not staff, so it cannot read the support queue.");
+  if (response.status === 401) throw new KeyRefused();
+  if (response.status === 403) throw new KeyForbidden();
   return response;
 }
 
@@ -118,14 +136,6 @@ async function json<T>(creds: Creds, path: string, init?: RequestInit): Promise<
 /** A list endpoint's rows, whether or not pagination wrapped them. */
 function rows<T>(body: T[] | { results: T[] }): T[] {
   return Array.isArray(body) ? body : body.results;
-}
-
-/**
- * Whether the token works, and for a staff account: one row of the queue.
- * ODI ignores `compact` where it does not know it, which is fine for this.
- */
-export async function check(creds: Creds): Promise<void> {
-  await json(creds, "/api/v2/support-tickets/?compact=true&limit=1");
 }
 
 /** The whole queue, newest activity first. */

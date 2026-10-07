@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "main": "index.ts",
   "bin": "bin",
+  "vault": ["odi-support-api-key"],
   "prompt": "prompt.md",
   "snooze": [
     { "id": "deployed", "label": "Until deployed", "icon": "cloud" },
@@ -18,7 +19,7 @@
       "id": "support",
       "label": "From an ODI support ticket…",
       "icon": "artemis",
-      "description": "The /support queue. Logging in lives here too. The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
+      "description": "The /support queue, read with the support API key in prifly's Vault. The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
       "searchPlaceholder": "Filter by title, reporter, group or #id…"
     }
   ],
