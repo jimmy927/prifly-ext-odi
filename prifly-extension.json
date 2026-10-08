@@ -7,6 +7,7 @@
   "bin": "bin",
   "vault": ["odi-support-api-key"],
   "prompt": "prompt.md",
+  "statusBar": false,
   "snooze": [
     { "id": "deployed", "label": "Until deployed", "icon": "cloud" },
     { "id": "deployed-5m", "label": "5 min after deploy", "icon": "cloud" },
