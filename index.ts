@@ -36,6 +36,7 @@ import * as git from "./git";
 import { openBrowser } from "./open-browser";
 import { commitUrl, poll, type Snapshot } from "./poll";
 import type {
+  ActionPicked,
   Decoration,
   ExtensionApi,
   Launch,
@@ -50,6 +51,7 @@ import { watchBranches } from "./ref-watch";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
+  isLinkAction,
   isSupportChip,
   LAUNCHER,
   loadSupport,
@@ -302,11 +304,15 @@ function snoozeOptions(at: World, snapshot: Snapshot): Record<string, SnoozeOpti
   );
 }
 
-export async function action(key: string, actionId: string): Promise<string | undefined> {
+export async function action(
+  key: string,
+  actionId: string,
+  picked?: ActionPicked,
+): Promise<string | undefined> {
   const at = here();
   // A ticket's menu, on its chip or on its card on the board.
-  if (isSupportChip(key) || actionId.startsWith("status:"))
-    return supportAction(at.support, key, actionId);
+  if (isSupportChip(key) || actionId.startsWith("status:") || isLinkAction(actionId))
+    return supportAction(at.support, key, actionId, picked);
   const snapshot = at.snapshot;
   if (snapshot === null) throw new Error("Prod has not been read yet.");
   if (actionId === "log") {

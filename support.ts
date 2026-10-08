@@ -14,12 +14,15 @@
  * Artemis Web → Settings → API keys and named under `vault` in the manifest.
  * It is read from the Vault for every call and never kept. Without it, or
  * when Artemis Web refuses it, the board is one row saying what to do in the
- * Vault. Which session came from which ticket is `support.json`.
+ * Vault. Which tickets each session was started from or linked to — a card's
+ * "Link to session…" opens prifly's session picker — is `support.json`.
  */
 
 import { dirname, join } from "node:path";
 import type {
+  ActionPicked,
   Decoration,
+  DecorationAction,
   ExtensionApi,
   ExtensionSession,
   Launch,
@@ -84,7 +87,8 @@ const MOST_PICTURES = 20;
 const PICTURES_LIMIT = 16_000_000;
 const INLINE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-type Saved = { links: Record<string, string> };
+/** The tickets (by number) each session was started from or linked to, oldest first. */
+type Saved = { links: Record<string, string[]> };
 
 export type Support = {
   api: ExtensionApi;
@@ -103,14 +107,43 @@ export async function loadSupport(
 ): Promise<Support> {
   const saved = (await Bun.file(join(api.folder, "support.json"))
     .json()
-    .catch(() => null)) as Partial<Saved> | null;
+    .catch(() => null)) as { links?: unknown } | null;
   return {
     api,
     base,
-    saved: { links: saved?.links ?? {} },
+    saved: { links: ticketLists(saved?.links) },
     tickets: [],
     redraw,
   };
+}
+
+/**
+ * Each session's ticket numbers. A `support.json` from before a session could
+ * carry several tickets holds one number as a string; it is read as a list of one.
+ */
+export function ticketLists(raw: unknown): Record<string, string[]> {
+  const kept: Record<string, string[]> = {};
+  if (typeof raw !== "object" || raw === null) return kept;
+  for (const [session, value] of Object.entries(raw)) {
+    const ids = (Array.isArray(value) ? value : [value]).filter(
+      (id): id is string => typeof id === "string" && id !== "",
+    );
+    if (ids.length > 0) kept[session] = [...new Set(ids)];
+  }
+  return kept;
+}
+
+/** The ticket added to the session's, once; the ones it already carries stay. */
+export function linkTicket(saved: Saved, sessionId: string, id: string): void {
+  const ids = saved.links[sessionId] ?? [];
+  if (!ids.includes(id)) saved.links[sessionId] = [...ids, id];
+}
+
+/** The ticket taken off the session; a session left with none is forgotten. */
+export function unlinkTicket(saved: Saved, sessionId: string, id: string): void {
+  const ids = (saved.links[sessionId] ?? []).filter((kept) => kept !== id);
+  if (ids.length === 0) delete saved.links[sessionId];
+  else saved.links[sessionId] = ids;
 }
 
 /** The key, read from the Vault now: never kept, so a replaced or removed entry takes effect at once. */
@@ -150,22 +183,46 @@ export async function refreshTickets(at: Support): Promise<void> {
 export function supportFlag(at: Support): LauncherFlag | null {
   const known = new Set(at.api.sessions().map((session) => session.id));
   const worked = new Set(
-    Object.entries(at.saved.links).flatMap(([sessionId, id]) => (known.has(sessionId) ? [id] : [])),
+    Object.entries(at.saved.links).flatMap(([sessionId, ids]) => (known.has(sessionId) ? ids : [])),
   );
   return launcherFlag(at.tickets, worked);
 }
 
-/** The chips: one ticket on each session started from it. */
+/** The chips: one per ticket the session was started from or linked to. */
 export function supportChips(at: Support): Record<string, Decoration[]> {
   const known = new Set(at.api.sessions().map((session) => session.id));
   const byId = new Map(at.tickets.map((row) => [String(row.id), row]));
   const chips: Record<string, Decoration[]> = {};
-  for (const [sessionId, id] of Object.entries(at.saved.links)) {
-    const row = byId.get(id);
-    if (row === undefined || !known.has(sessionId)) continue;
-    chips[sessionId] = [chip(at, row)];
+  for (const [sessionId, ids] of Object.entries(at.saved.links)) {
+    if (!known.has(sessionId)) continue;
+    const drawn = ids.flatMap((id) => {
+      const row = byId.get(id);
+      if (row === undefined) return [];
+      const face = chip(at, row);
+      return [{ ...face, actions: [...(face.actions ?? []), unlinkAction(sessionId)] }];
+    });
+    if (drawn.length > 0) chips[sessionId] = drawn;
   }
   return chips;
+}
+
+/**
+ * "Link to session…": prifly opens its session picker — every session,
+ * searchable — and the action gets the chosen one, so a session that was not
+ * started from the ticket can carry its chip.
+ */
+const LINK_ACTION: DecorationAction = { id: "link", label: "Link to session…", pick: "session" };
+
+/** The chip's menu id prefix for taking it off its session; the full session id follows. */
+const UNLINK_PREFIX = "unlink:";
+
+function unlinkAction(sessionId: string): DecorationAction {
+  return { id: `${UNLINK_PREFIX}${sessionId}`, label: "Unlink from this session" };
+}
+
+/** Whether a menu id is one of the ticket menu's link rows, on its card or its chip. */
+export function isLinkAction(actionId: string): boolean {
+  return actionId === LINK_ACTION.id || actionId.startsWith(UNLINK_PREFIX);
 }
 
 function chip(at: Support, row: SupportSummary): Decoration {
@@ -234,7 +291,7 @@ function setupRow(title: string, detail: string): LaunchChoice {
 
 /** A ticket that already has a session: tinted, and picking it asks first. */
 function started(face: LaunchChoice, sessions: ExtensionSession[]): LaunchChoice {
-  const menu = { ...face, actions: statusActions(face.group ?? "") };
+  const menu = { ...face, actions: [...statusActions(face.group ?? ""), LINK_ACTION] };
   if (sessions.length === 0) return menu;
   const names = sessions.map((session) => `“${short(session.title, 50)}”`).join(", ");
   return {
@@ -249,7 +306,7 @@ function started(face: LaunchChoice, sessions: ExtensionSession[]): LaunchChoice
 }
 
 function sessionsOf(at: Support, id: string): ExtensionSession[] {
-  return at.api.sessions().filter((session) => at.saved.links[session.id] === id);
+  return at.api.sessions().filter((session) => at.saved.links[session.id]?.includes(id) === true);
 }
 
 /** One ticket, read whole, its pictures carried across to be looked at. */
@@ -361,16 +418,32 @@ async function ticketLaunch(at: Support, key: string, cwd: string): Promise<Laun
 
 /** The ticket that session came from: remembered, so the chip finds its row. */
 export async function supportLaunched(at: Support, key: string, sessionId: string): Promise<void> {
-  at.saved.links[sessionId] = key;
+  linkTicket(at.saved, sessionId, key);
   await save(at);
   if (!at.tickets.some((row) => String(row.id) === key))
     await reloadSupport(at).catch(() => undefined);
   at.redraw();
 }
 
-/** "Set status → …", from a chip or from a card's menu on the board. */
-export async function supportAction(at: Support, key: string, actionId: string): Promise<string> {
+/**
+ * A ticket's menu, from its chip or its card on the board: "Set status → …",
+ * "Link to session…" with the session the reader picked, or "Unlink from
+ * this session".
+ */
+export async function supportAction(
+  at: Support,
+  key: string,
+  actionId: string,
+  picked?: ActionPicked,
+): Promise<string> {
   const id = key.startsWith(CHIP) ? key.slice(CHIP.length) : key;
+  if (actionId === LINK_ACTION.id) {
+    // A prifly without the session picker calls this with nothing picked.
+    if (picked === undefined) throw new Error("This prifly cannot pick a session yet: update it.");
+    return await link(at, id, picked.sessionId);
+  }
+  if (actionId.startsWith(UNLINK_PREFIX))
+    return await unlink(at, id, actionId.slice(UNLINK_PREFIX.length));
   if (!actionId.startsWith("status:")) throw new Error(`Nothing to do for ${actionId}`);
   const status = actionId.slice("status:".length);
   await setStatus(await creds(at), id, status);
@@ -378,6 +451,35 @@ export async function supportAction(at: Support, key: string, actionId: string):
   await reloadSupport(at);
   at.redraw();
   return `#${id} is now “${statusName(status)}”.`;
+}
+
+/**
+ * A session that was not started from the ticket, given its chip anyway —
+ * beside the tickets it already carries: one session often answers several
+ * tickets about the same problem.
+ */
+async function link(at: Support, id: string, sessionId: string): Promise<string> {
+  linkTicket(at.saved, sessionId, id);
+  await save(at);
+  if (!at.tickets.some((row) => String(row.id) === id))
+    await reloadSupport(at).catch(() => undefined);
+  at.redraw();
+  at.api.log("support_linked", { ticket: id, session: sessionId.slice(0, 8) });
+  return `Linked #${id} to ${sessionName(at, sessionId)}.`;
+}
+
+/** A link made by mistake, undone from the chip: the ticket itself is left alone in Artemis Web. */
+async function unlink(at: Support, id: string, sessionId: string): Promise<string> {
+  unlinkTicket(at.saved, sessionId, id);
+  await save(at);
+  at.redraw();
+  at.api.log("support_unlinked", { ticket: id, session: sessionId.slice(0, 8) });
+  return `Unlinked #${id} from ${sessionName(at, sessionId)}.`;
+}
+
+function sessionName(at: Support, sessionId: string): string {
+  const title = at.api.sessions().find((session) => session.id === sessionId)?.title;
+  return title === undefined ? sessionId.slice(0, 8) : `“${short(title, 50)}”`;
 }
 
 /** Forget links to sessions that no longer exist, so the file does not grow forever. */
