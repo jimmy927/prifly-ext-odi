@@ -391,6 +391,43 @@ export type DialogAnswer = { text: string; checked: boolean };
 /** A dialog with number fields, confirmed: each field's value by its `key`, clamped to its range. */
 export type DialogNumbersAnswer = DialogAnswer & { numbers: Record<string, number> };
 
+/** What an extension tool asks the reader: prifly's pick card. */
+export type ExtensionPick = {
+  title: string;
+  columns: string[];
+  rows: string[][];
+  /** The button's word, default "Choose". */
+  action?: string;
+};
+
+/** The reader's answer: the row they chose. Null: none of these. */
+export type ExtensionPickAnswer = { row: number; amount: number | null } | null;
+
+export type ExtensionToolContext = {
+  /** The full id of the session that called the tool. */
+  session: string;
+  /** Show a pick card in that session and wait for the reader. */
+  pick(request: ExtensionPick): Promise<ExtensionPickAnswer>;
+  /** Aborted when the session or the call goes away. */
+  signal: AbortSignal;
+};
+
+export type ExtensionTool = {
+  /** `^[a-z][a-z0-9_]{0,47}$`; the session sees it as `mcp__prifly__<name>`. */
+  name: string;
+  description: string;
+  /** A JSON Schema object for the arguments. */
+  inputSchema: Record<string, unknown>;
+  /** The text the tool returns. A throw is returned as an MCP tool error with its message. */
+  call(args: Record<string, unknown>, ctx: ExtensionToolContext): Promise<string>;
+};
+
+/** Added to `ExtensionApi`. Absent on an older prifly: call it as `api.tools?.register(...)`. */
+export type ExtensionToolsApi = {
+  /** Replace every tool this extension serves, as `mcp__prifly__<name>`. */
+  register(tools: ExtensionTool[]): void;
+};
+
 /** Added to `ExtensionApi`. Absent on an older prifly: call it as `api.vault?.read(...)`. */
 export type ExtensionVaultApi = {
   /**
@@ -407,6 +444,8 @@ export type ExtensionApi = {
    * Absent on a prifly host older than "extension vault".
    */
   vault?: ExtensionVaultApi;
+  /** MCP tools this extension serves to every session; see `ExtensionToolsApi`. */
+  tools?: ExtensionToolsApi;
   /**
    * Replace everything this extension shows. `bySession` is keyed by a
    * session id or any unique start of one (a label has room for 8 characters);

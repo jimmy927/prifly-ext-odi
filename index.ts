@@ -60,12 +60,14 @@ import {
   supportAction,
   supportChips,
   supportChoices,
+  creds as supportCreds,
   supportFlag,
   supportLaunch,
   supportLaunched,
   supportMove,
   supportOpen,
 } from "./support";
+import { replyTools } from "./support-reply";
 import { wakeMessage } from "./wake-message";
 
 type World = {
@@ -104,6 +106,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
   await mkdir(queueDir(api.folder), { recursive: true });
   // A request from `odi-snooze-until-deployed` is picked up at once, not at the next poll.
   const watcher = watch(queueDir(api.folder), () => void tick(current));
+  api.tools?.register(replyTools(() => supportCreds(current.support)));
   await tick(current);
   const timer = setInterval(() => void tick(current), current.config.refreshSeconds * 1000);
   return () => {

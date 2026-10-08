@@ -147,7 +147,7 @@ export function unlinkTicket(saved: Saved, sessionId: string, id: string): void 
 }
 
 /** The key, read from the Vault now: never kept, so a replaced or removed entry takes effect at once. */
-async function creds(at: Support): Promise<Creds> {
+export async function creds(at: Support): Promise<Creds> {
   const token = (await at.api.vault?.read(VAULT_ENTRY))?.trim();
   if (token === undefined || token === "") throw new KeyMissing();
   return { base: at.base, token };

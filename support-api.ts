@@ -192,3 +192,87 @@ export async function setStatus(creds: Creds, id: string, status: string): Promi
     body: JSON.stringify({ status }),
   });
 }
+
+/** A picture for a reply: its bytes, a file name and the caption shown with it. */
+export type ReplyPicture = { name: string; bytes: Uint8Array; caption: string };
+
+export const MODELS = ["claude-opus-5", "claude-sonnet-5", "claude-fable-5"] as const;
+
+export type Suggestion = {
+  text: string;
+  /** Notes for staff, Markdown. */
+  analysis?: string | undefined;
+  model?: string | undefined;
+  pictures: ReplyPicture[];
+};
+
+function pictureBlob(picture: ReplyPicture): Blob {
+  return new Blob([picture.bytes], { type: mediaTypeOf(picture.name) });
+}
+
+const MEDIA_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+function mediaTypeOf(name: string): string {
+  return MEDIA_TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
+}
+
+/**
+ * A draft reply staff review in ODI and send themselves. Pictures go as
+ * repeated `picture` fields with one `caption` per picture, in the same order.
+ */
+export async function suggest(creds: Creds, id: string, draft: Suggestion): Promise<unknown> {
+  const form = new FormData();
+  form.append("text", draft.text);
+  if (draft.analysis !== undefined) form.append("analysis", draft.analysis);
+  if (draft.model !== undefined) form.append("model", draft.model);
+  for (const picture of draft.pictures) {
+    form.append("picture", pictureBlob(picture), picture.name);
+    form.append("caption", picture.caption);
+  }
+  return await json(creds, `/api/v2/support-tickets/${encodeURIComponent(id)}/suggestion/`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+/** A reply sent to the reporter at once, then its pictures one after the other: the order numbers them. */
+export async function sendReply(
+  creds: Creds,
+  id: string,
+  body: string,
+  pictures: ReplyPicture[],
+): Promise<{ message: number; sent: number }> {
+  const message = await json<{ id: number }>(
+    creds,
+    `/api/v2/support-tickets/${encodeURIComponent(id)}/reply/`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    },
+  );
+  let sent = 0;
+  for (const picture of pictures) {
+    const form = new FormData();
+    form.append("message", String(message.id));
+    form.append("caption", picture.caption);
+    form.append("file", pictureBlob(picture), picture.name);
+    const response = await call(creds, "/api/v2/support-ticket-attachment/", {
+      method: "POST",
+      body: form,
+    });
+    if (!response.ok) {
+      throw new Error(
+        `The reply (message ${message.id}) was sent, but picture ${sent + 1} was refused with ${response.status}; ${sent} of ${pictures.length} pictures went.`,
+      );
+    }
+    sent += 1;
+  }
+  return { message: message.id, sent };
+}
