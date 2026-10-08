@@ -12,6 +12,7 @@ import type {
   DecorationTone,
   LaunchBadges,
   LaunchChoice,
+  LauncherFlag,
   LaunchItem,
   LaunchItemFile,
   LaunchItemNote,
@@ -48,6 +49,30 @@ const FINISHED = new Set(["stalled", "ended_by_reporter", "resolved"]);
 export function toneOf(status: string): DecorationTone {
   if (FINISHED.has(status)) return "muted";
   return status === "new" ? "warning" : "info";
+}
+
+/** The statuses where the next move is support's. */
+const ON_SUPPORT = new Set(["new", "waiting_on_support"]);
+
+/**
+ * The launcher button's glow: red while any open ticket has no session, blue
+ * once every open ticket has one, out when nothing is open. Open is what waits
+ * on support: new or waiting for support. Waiting for customer does not.
+ */
+export function launcherFlag(
+  rows: readonly SupportSummary[],
+  worked: ReadonlySet<string>,
+): LauncherFlag | null {
+  const open = rows.filter((row) => ON_SUPPORT.has(row.effective_status));
+  const unworked = open.filter((row) => !worked.has(String(row.id)));
+  if (unworked.length > 0)
+    return { tone: "critical", hint: `${tickets(unworked.length)} without a session` };
+  if (open.length > 0) return { tone: "info", hint: `${tickets(open.length)}, all with a session` };
+  return null;
+}
+
+function tickets(n: number): string {
+  return `${n} open ticket${n === 1 ? "" : "s"}`;
 }
 
 /** One ticket as a card: number and name, the reporter's group and date, the counts, the reporter. */

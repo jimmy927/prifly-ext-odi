@@ -50,15 +50,15 @@ import { watchBranches } from "./ref-watch";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
-  hasLinks,
   isSupportChip,
+  LAUNCHER,
   loadSupport,
-  pruneLinks,
-  reloadSupport,
+  refreshTickets,
   type Support,
   supportAction,
   supportChips,
   supportChoices,
+  supportFlag,
   supportLaunch,
   supportLaunched,
   supportMove,
@@ -166,10 +166,8 @@ async function tick(at: World): Promise<void> {
  * what was last seen. Apart from the deploy poll, so neither stops the other.
  */
 async function refreshSupport(at: World): Promise<void> {
-  if (!hasLinks(at.support)) return;
   try {
-    await pruneLinks(at.support);
-    await reloadSupport(at.support);
+    await refreshTickets(at.support);
   } catch (caught) {
     at.api.log("support_refresh_failed", {
       message: caught instanceof Error ? caught.message : String(caught),
@@ -256,6 +254,7 @@ function prune(at: World): void {
 function show(at: World): void {
   const snapshot = at.snapshot;
   const bySession: Record<string, Decoration[]> = supportChips(at.support);
+  at.api.flag(LAUNCHER, supportFlag(at.support));
   if (snapshot === null) {
     at.api.show(bySession, []);
     return;

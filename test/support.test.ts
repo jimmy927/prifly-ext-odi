@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { type SupportTicket, summary } from "../support-api";
-import { handoffOf, matches, ticketFace, ticketItem, ticketPrompt } from "../support-text";
+import {
+  handoffOf,
+  launcherFlag,
+  matches,
+  ticketFace,
+  ticketItem,
+  ticketPrompt,
+} from "../support-text";
 
 const BASE = "https://odi.artemisrec.com";
 
@@ -136,5 +143,44 @@ describe("the first prompt", () => {
     expect(prompt).toContain("- /x/tickets/54/1-IMG_0412.jpeg (in this message)");
     expect(prompt).toContain("The picture is in this message");
     expect(prompt).toContain("Do not reply to the reporter");
+  });
+});
+
+describe("launcherFlag", () => {
+  function row(id: number, status: string) {
+    return { ...summary(fixture()), id, effective_status: status };
+  }
+
+  test("red while an open ticket has no session", () => {
+    const rows = [row(1, "new"), row(2, "waiting_on_support"), row(3, "resolved")];
+    expect(launcherFlag(rows, new Set(["1"]))).toEqual({
+      tone: "critical",
+      hint: "1 open ticket without a session",
+    });
+    expect(launcherFlag(rows, new Set())).toEqual({
+      tone: "critical",
+      hint: "2 open tickets without a session",
+    });
+  });
+
+  test("blue once every open ticket has a session", () => {
+    const rows = [row(1, "new"), row(2, "waiting_on_support"), row(3, "stalled")];
+    expect(launcherFlag(rows, new Set(["1", "2"]))).toEqual({
+      tone: "info",
+      hint: "2 open tickets, all with a session",
+    });
+  });
+
+  test("out when nothing is open", () => {
+    expect(launcherFlag([], new Set())).toBeNull();
+    expect(launcherFlag([row(1, "resolved"), row(2, "ended_by_reporter")], new Set())).toBeNull();
+  });
+
+  test("a ticket waiting for the customer neither lights it nor needs a session", () => {
+    expect(launcherFlag([row(1, "waiting_on_user")], new Set())).toBeNull();
+    expect(launcherFlag([row(1, "waiting_on_user"), row(2, "new")], new Set(["2"]))).toEqual({
+      tone: "info",
+      hint: "1 open ticket, all with a session",
+    });
   });
 });

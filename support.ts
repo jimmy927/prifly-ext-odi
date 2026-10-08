@@ -25,6 +25,7 @@ import type {
   Launch,
   LaunchBoard,
   LaunchChoice,
+  LauncherFlag,
   LaunchItem,
 } from "./prifly-api";
 import {
@@ -44,6 +45,7 @@ import {
 } from "./support-api";
 import {
   handoffOf,
+  launcherFlag,
   matches,
   short,
   ticketFace,
@@ -54,7 +56,7 @@ import {
 } from "./support-text";
 
 /** The manifest's `launch` id. */
-const LAUNCHER = "support";
+export const LAUNCHER = "support";
 
 /** A chip's key: the ticket's number behind this, so the deploy chip's keys never collide with it. */
 const CHIP = "support:";
@@ -128,12 +130,29 @@ export async function reloadSupport(at: Support): Promise<void> {
 }
 
 /**
- * Whether there is anything on a banner that wants the queue kept fresh. Without
- * one, Artemis Web is asked only when the board is opened: an enabled extension with
- * nothing to show should not ask every minute.
+ * The queue read again for the chips and the launcher's glow. Without a key
+ * nothing is asked and nothing is shown: no tickets, no glow.
  */
-export function hasLinks(at: Support): boolean {
-  return Object.keys(at.saved.links).length > 0;
+export async function refreshTickets(at: Support): Promise<void> {
+  await pruneLinks(at);
+  try {
+    await reloadSupport(at);
+  } catch (caught) {
+    if (caught instanceof KeyMissing) {
+      at.tickets = [];
+      return;
+    }
+    throw caught;
+  }
+}
+
+/** The launcher's glow: red for an open ticket no session is working on, blue when each has one. */
+export function supportFlag(at: Support): LauncherFlag | null {
+  const known = new Set(at.api.sessions().map((session) => session.id));
+  const worked = new Set(
+    Object.entries(at.saved.links).flatMap(([sessionId, id]) => (known.has(sessionId) ? [id] : [])),
+  );
+  return launcherFlag(at.tickets, worked);
 }
 
 /** The chips: one ticket on each session started from it. */
