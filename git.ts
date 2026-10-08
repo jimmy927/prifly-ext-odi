@@ -2,10 +2,10 @@
 
 import type { Commit, Introduced } from "./grouping";
 
-async function run(
-  cwd: string,
-  args: string[],
-): Promise<{ code: number; out: string; err: string }> {
+type Ran = { code: number; out: string; err: string };
+export type Runner = (cwd: string, args: string[]) => Promise<Ran>;
+
+async function spawnGit(cwd: string, args: string[]): Promise<Ran> {
   const child = Bun.spawn(["git", "-C", cwd, ...args], {
     stdin: "ignore",
     stdout: "pipe",
@@ -19,10 +19,40 @@ async function run(
   return { code, out: out.trim(), err: err.trim() };
 }
 
+/** How many git processes run at once: a poll over hundreds of sessions must not fork them all together. */
+export const CONCURRENCY = 4;
+
+let spawn: Runner = spawnGit;
+let running = 0;
+const waiting: (() => void)[] = [];
+
+/** Tests swap in a fake `git`; null puts the real one back. */
+export function setRunner(runner: Runner | null): void {
+  spawn = runner ?? spawnGit;
+}
+
+async function run(cwd: string, args: string[]): Promise<Ran> {
+  if (running >= CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve));
+  else running++;
+  try {
+    return await spawn(cwd, args);
+  } finally {
+    // Hand the slot straight to the next waiter, else free it.
+    const next = waiting.shift();
+    if (next === undefined) running--;
+    else next();
+  }
+}
+
 async function ok(cwd: string, args: string[]): Promise<string> {
   const { code, out, err } = await run(cwd, args);
   if (code !== 0) throw new Error(`git ${args.join(" ")} failed (${code}): ${err}`);
   return out;
+}
+
+/** The commit a ref (`origin/master`) points at. */
+export function revParse(cwd: string, ref: string): Promise<string> {
+  return ok(cwd, ["rev-parse", ref]);
 }
 
 export function head(cwd: string): Promise<string> {

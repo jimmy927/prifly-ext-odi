@@ -4,6 +4,8 @@
  * commit was first seen live) is changed in place for the caller to save.
  */
 
+import { existsSync } from "node:fs";
+
 import { type DeployState, deployState, sawDeploy } from "./deploy";
 import * as git from "./git";
 import { type Commit, type Group, groupCommits, type SessionHead } from "./grouping";
@@ -38,18 +40,78 @@ export function isOdiRemote(url: string | null, repo: string): boolean {
   return url !== null && new RegExp(`[:/]${repo}(\\.git)?/?$`).test(url);
 }
 
-/** The sessions whose cwd is a checkout of the repo, with the checkout's HEAD. */
+/** How long a folder's origin URL is trusted before it is asked again. */
+const FOLDER_TTL = 60 * 60_000;
+
+type Folder = { url: string | null; common: string | null; at: number };
+type Decided = { key: string; subject: string; state: DeployState };
+
+/**
+ * What a poll remembers so the next one only does what changed: each folder's
+ * origin URL and git dir, and each folder's deploy decision under the commits
+ * it was made from.
+ */
+export type PollCache = { folders: Map<string, Folder>; decided: Map<string, Decided> };
+
+export const newPollCache = (): PollCache => ({ folders: new Map(), decided: new Map() });
+
+const shared = newPollCache();
+
+/** A folder's origin and git dir, from the cache while fresh; null (and forgotten) when it is gone. */
+async function folderOf(
+  cache: PollCache,
+  cwd: string,
+  repo: string,
+  now: number,
+): Promise<Folder | null> {
+  if (!existsSync(cwd)) {
+    cache.folders.delete(cwd);
+    cache.decided.delete(cwd);
+    return null;
+  }
+  const known = cache.folders.get(cwd);
+  if (known !== undefined && now - known.at < FOLDER_TTL) return known;
+  const url = await git.originUrl(cwd);
+  const folder = { url, common: isOdiRemote(url, repo) ? await git.commonDir(cwd) : null, at: now };
+  cache.folders.set(cwd, folder);
+  return folder;
+}
+
+type OdiSession = { session: ExtensionSession; head: string; common: string | null };
+
+/**
+ * The sessions whose cwd is a checkout of the repo, with the checkout's HEAD
+ * and the git dir shared by its worktrees. Git is asked once per distinct
+ * folder, never per session, and not at all for a folder that is gone.
+ */
 export async function odiSessions(
   sessions: ExtensionSession[],
   repo: string,
-): Promise<{ session: ExtensionSession; head: string }[]> {
-  const found = await Promise.all(
-    sessions.map(async (session) => {
-      if (session.cwd === "" || !isOdiRemote(await git.originUrl(session.cwd), repo)) return [];
-      return [{ session, head: await git.head(session.cwd) }];
+  cache: PollCache,
+  now: number,
+): Promise<OdiSession[]> {
+  const cwds = [...new Set(sessions.map(({ cwd }) => cwd))].filter((cwd) => cwd !== "");
+  const found = new Map<string, { head: string; common: string | null }>();
+  await Promise.all(
+    cwds.map(async (cwd) => {
+      const folder = await folderOf(cache, cwd, repo, now);
+      if (folder === null || !isOdiRemote(folder.url, repo)) return;
+      try {
+        found.set(cwd, { head: await git.head(cwd), common: folder.common });
+      } catch (caught) {
+        // No longer a checkout: asked again next time, not trusted for an hour.
+        cache.folders.delete(cwd);
+        throw caught;
+      }
     }),
   );
-  return found.flat();
+  const open = new Set(cwds);
+  for (const cwd of [...cache.folders.keys()]) if (!open.has(cwd)) cache.folders.delete(cwd);
+  for (const cwd of [...cache.decided.keys()]) if (!found.has(cwd)) cache.decided.delete(cwd);
+  return sessions.flatMap((session) => {
+    const checkout = found.get(session.cwd);
+    return checkout === undefined ? [] : [{ session, ...checkout }];
+  });
 }
 
 export const compareUrl = (repo: string, prod: string): string =>
@@ -62,16 +124,35 @@ async function fetchAll(dirs: string[]): Promise<void> {
   await Promise.all([...new Set(dirs)].map((dir) => git.fetchMaster(dir)));
 }
 
+/** One folder's deploy state, and the first-seen-live time it may add to `state`. */
+async function decide(
+  cwd: string,
+  head: string,
+  prod: string,
+  previousProd: string | null,
+  state: State,
+  now: number,
+): Promise<{ subject: string; state: DeployState }> {
+  const onMaster = await git.isAncestor(cwd, head, MASTER);
+  const inProd = await git.isAncestor(cwd, head, prod);
+  const ownCommits = head !== (await git.forkPoint(cwd, MASTER));
+  const decided = deployState(onMaster, inProd, ownCommits);
+  if (decided === "live" && state.liveSince[head] === undefined) {
+    const inPreviousProd = previousProd !== null && (await git.isAncestor(cwd, head, previousProd));
+    if (sawDeploy(previousProd, prod, inPreviousProd)) state.liveSince[head] = now;
+  }
+  return { subject: await git.subject(cwd, head), state: decided };
+}
+
 export async function poll(
   config: Config,
   state: State,
   sessions: ExtensionSession[],
   now: number,
+  cache: PollCache = shared,
 ): Promise<{ snapshot: Snapshot; repoDir: string; prod: string }> {
-  const odi = await odiSessions(sessions, config.repo);
-  const dirs = (await Promise.all(odi.map(({ session }) => git.commonDir(session.cwd)))).flatMap(
-    (dir) => dir ?? [],
-  );
+  const odi = await odiSessions(sessions, config.repo, cache, now);
+  const dirs = odi.flatMap(({ common }) => common ?? []);
   const repoDir = dirs[0] ?? state.repoDir;
   if (repoDir === "") throw new Error("No ODI session is open and no ODI checkout is remembered.");
   const prod = await prodSha(config.healthcheckUrl);
@@ -81,27 +162,44 @@ export async function poll(
   }
   await fetchAll([...dirs, repoDir]);
 
-  const rows: SessionDeploy[] = [];
-  for (const { session, head } of odi) {
-    const onMaster = await git.isAncestor(session.cwd, head, MASTER);
-    const inProd = await git.isAncestor(session.cwd, head, prod);
-    const ownCommits = head !== (await git.forkPoint(session.cwd, MASTER));
-    const decided = deployState(onMaster, inProd, ownCommits);
-    if (decided === "live" && state.liveSince[head] === undefined) {
-      const inPreviousProd =
-        previousProd !== null && (await git.isAncestor(session.cwd, head, previousProd));
-      if (sawDeploy(previousProd, prod, inPreviousProd)) state.liveSince[head] = now;
-    }
-    rows.push({
+  // Master once per repo; with HEAD and prod it says whether a folder's decision still holds.
+  const masters = new Map<string, string>();
+  await Promise.all(
+    [...new Set(odi.map(({ session, common }) => common ?? session.cwd))].map(async (dir) => {
+      masters.set(dir, await git.revParse(dir, MASTER));
+    }),
+  );
+
+  // Per distinct folder, not per session: several sessions in one folder share the answer.
+  const folders = new Map(odi.map((one) => [one.session.cwd, one]));
+  const decided = new Map<string, Decided>();
+  const uncommitted = new Map<string, boolean>();
+  await Promise.all(
+    [...folders].map(async ([cwd, { head, common }]) => {
+      uncommitted.set(cwd, await git.hasUncommitted(cwd));
+      const key = `${head} ${prod} ${masters.get(common ?? cwd)}`;
+      let known = cache.decided.get(cwd);
+      if (known?.key !== key) {
+        known = { key, ...(await decide(cwd, head, prod, previousProd, state, now)) };
+        cache.decided.set(cwd, known);
+      }
+      decided.set(cwd, known);
+    }),
+  );
+
+  const rows: SessionDeploy[] = odi.map(({ session, head }) => {
+    const known = decided.get(session.cwd);
+    if (known === undefined) throw new Error(`No decision for ${session.cwd}`);
+    return {
       id: session.id,
       title: session.title,
       cwd: session.cwd,
       sha: head,
-      subject: await git.subject(session.cwd, head),
-      state: decided,
-      uncommitted: await git.hasUncommitted(session.cwd),
-    });
-  }
+      subject: known.subject,
+      state: known.state,
+      uncommitted: uncommitted.get(session.cwd) ?? false,
+    };
+  });
 
   const commits: Commit[] = await git.commitsBetween(repoDir, prod, MASTER);
   const steps = await git.stepsBetween(repoDir, prod, MASTER);
