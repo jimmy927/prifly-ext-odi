@@ -48,21 +48,21 @@ import {
 } from "./support-api";
 import {
   handoffOf,
+  isTicketKey,
   launcherFlag,
   matches,
   short,
   ticketFace,
   ticketItem,
+  ticketKey,
   ticketName,
+  ticketOf,
   ticketPrompt,
   toneOf,
 } from "./support-text";
 
 /** The manifest's `launch` id. */
 export const LAUNCHER = "support";
-
-/** A chip's key: the ticket's number behind this, so the deploy chip's keys never collide with it. */
-const CHIP = "support:";
 
 /** The Vault entry the support API key is read from; the manifest names it under `vault`. */
 export const VAULT_ENTRY = "odi-support-api-key";
@@ -227,7 +227,7 @@ export function isLinkAction(actionId: string): boolean {
 
 function chip(at: Support, row: SupportSummary): Decoration {
   return {
-    key: `${CHIP}${row.id}`,
+    key: ticketKey(row.id),
     // An older prifly without it draws its "dot" fallback.
     icon: "artemis",
     label: `${statusName(row.effective_status)}: #${row.id} ${short(ticketName(row), 40)}`,
@@ -256,7 +256,7 @@ function statusActions(current: string) {
 }
 
 export function isSupportChip(key: string): boolean {
-  return key.startsWith(CHIP);
+  return isTicketKey(key);
 }
 
 /** The board: a column per status, or the one row that says what is wrong with the key. */
@@ -312,7 +312,7 @@ function sessionsOf(at: Support, id: string): ExtensionSession[] {
 /** One ticket, read whole, its pictures carried across to be looked at. */
 export async function supportOpen(at: Support, key: string): Promise<LaunchItem> {
   const auth = await creds(at);
-  const full = await ticket(auth, key);
+  const full = await ticket(auth, ticketOf(key));
   const shown = new Map<number, string>();
   for (const message of full.messages) {
     for (const file of message.attachments) {
@@ -334,13 +334,14 @@ export async function supportOpen(at: Support, key: string): Promise<LaunchItem>
 
 /** Dragged into another column: the status it names, where Artemis Web lets a status be set. */
 export async function supportMove(at: Support, key: string, column: string): Promise<void> {
+  const id = ticketOf(key);
   if (!(SETTABLE as readonly string[]).includes(column)) {
     throw new Error(
       `“${statusName(column)}” is worked out by Artemis Web from the clock; it cannot be set by hand.`,
     );
   }
-  await setStatus(await creds(at), key, column);
-  at.api.log("support_status", { ticket: key, status: column });
+  await setStatus(await creds(at), id, column);
+  at.api.log("support_status", { ticket: id, status: column });
   await reloadSupport(at);
   at.redraw();
 }
@@ -354,14 +355,15 @@ export async function supportLaunch(
   cwd: string,
 ): Promise<Launch> {
   if (key === SETUP_KEY) return { prompt: "", message: MISSING_TEXT };
-  const already = sessionsOf(at, key);
+  const id = ticketOf(key);
+  const already = sessionsOf(at, id);
   if (already.length > 0 && input === "" && !again) {
     return {
       prompt: "",
-      message: `#${key} is already a session: “${already[0]?.title ?? ""}”. Pick it on the board to start another one anyway.`,
+      message: `#${id} is already a session: “${already[0]?.title ?? ""}”. Pick it on the board to start another one anyway.`,
     };
   }
-  return await ticketLaunch(at, key, cwd);
+  return await ticketLaunch(at, id, cwd);
 }
 
 /**
@@ -370,9 +372,9 @@ export async function supportLaunch(
  * in the turn because a session that has to go and open a screenshot often
  * does not, on disk because that is how it looks again later.
  */
-async function ticketLaunch(at: Support, key: string, cwd: string): Promise<Launch> {
+async function ticketLaunch(at: Support, id: string, cwd: string): Promise<Launch> {
   const auth = await creds(at);
-  const [full, served] = await Promise.all([ticket(auth, key), handoff(auth, key)]);
+  const [full, served] = await Promise.all([ticket(auth, id), handoff(auth, id)]);
   const folder = join(at.api.folder, "tickets", String(full.id));
   const files: string[] = [];
   const missing: string[] = [];
@@ -418,9 +420,10 @@ async function ticketLaunch(at: Support, key: string, cwd: string): Promise<Laun
 
 /** The ticket that session came from: remembered, so the chip finds its row. */
 export async function supportLaunched(at: Support, key: string, sessionId: string): Promise<void> {
-  linkTicket(at.saved, sessionId, key);
+  const id = ticketOf(key);
+  linkTicket(at.saved, sessionId, id);
   await save(at);
-  if (!at.tickets.some((row) => String(row.id) === key))
+  if (!at.tickets.some((row) => String(row.id) === id))
     await reloadSupport(at).catch(() => undefined);
   at.redraw();
 }
@@ -436,7 +439,7 @@ export async function supportAction(
   actionId: string,
   picked?: ActionPicked,
 ): Promise<string> {
-  const id = key.startsWith(CHIP) ? key.slice(CHIP.length) : key;
+  const id = ticketOf(key);
   if (actionId === LINK_ACTION.id) {
     // A prifly without the session picker calls this with nothing picked.
     if (picked === undefined) throw new Error("This prifly cannot pick a session yet: update it.");

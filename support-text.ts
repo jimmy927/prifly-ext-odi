@@ -19,6 +19,26 @@ import type {
 } from "./prifly-api";
 import { type SupportSummary, type SupportTicket, statusName, ticketUrl } from "./support-api";
 
+/**
+ * A ticket's key, on its card and on its chip alike: prifly puts a chip that
+ * opens the session on every card whose key a session's chip carries. The
+ * prefix keeps it apart from the deploy chip's keys.
+ */
+const KEY_PREFIX = "support:";
+
+export function ticketKey(id: number | string): string {
+  return `${KEY_PREFIX}${id}`;
+}
+
+/** The ticket's number from a card's or chip's key; a bare number, from an older prifly, as is. */
+export function ticketOf(key: string): string {
+  return key.startsWith(KEY_PREFIX) ? key.slice(KEY_PREFIX.length) : key;
+}
+
+export function isTicketKey(key: string): boolean {
+  return key.startsWith(KEY_PREFIX);
+}
+
 /** "2026-10-05T16:39:…" → "05 Oct", as /support writes a date. */
 export function shortDate(iso: string): string {
   const at = new Date(iso);
@@ -79,7 +99,7 @@ function tickets(n: number): string {
 export function ticketFace(row: SupportSummary): LaunchChoice {
   const badges: LaunchBadges = { comments: row.message_count, attachments: row.picture_count };
   return {
-    key: String(row.id),
+    key: ticketKey(row.id),
     title: `#${row.id} ${ticketName(row)}`,
     group: row.effective_status,
     detail: [row.reporter_group, shortDate(row.created)].filter((part) => part !== "").join(" · "),

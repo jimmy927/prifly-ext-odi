@@ -85,7 +85,7 @@ describe("an ODI without the compact queue", () => {
 describe("the board", () => {
   test("a card is the ticket's number and label, in its status's column, striped for an analysis", () => {
     const face = ticketFace(summary(fixture()));
-    expect(face.key).toBe("54");
+    expect(face.key).toBe("support:54");
     expect(face.title).toBe("#54 Banners need to work on mobile");
     expect(face.group).toBe("waiting_on_support");
     expect(face.stripes).toEqual(["purple"]);
