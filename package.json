@@ -1,6 +1,7 @@
 {
   "name": "prifly-ext-odi",
   "private": true,
+  "license": "FSL-1.1-ALv2",
   "type": "module",
   "description": "A prifly extension: whether each ODI session's commit is live on prod, snooze a session until it is, and what is waiting to be deployed.",
   "scripts": {
