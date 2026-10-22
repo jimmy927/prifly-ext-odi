@@ -105,6 +105,34 @@ export async function originUrl(cwd: string): Promise<string | null> {
   return code === 0 ? out : null;
 }
 
+/** The remote's default branch: `origin/HEAD` when set, else master, then main; null when neither exists. */
+export async function defaultBranch(cwd: string): Promise<string | null> {
+  const head = await run(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (head.code === 0 && head.out.startsWith("origin/")) return head.out.slice("origin/".length);
+  for (const name of ["master", "main"]) {
+    const { code } = await run(cwd, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `refs/remotes/origin/${name}`,
+    ]);
+    if (code === 0) return name;
+  }
+  return null;
+}
+
+/** Fetch one branch of origin; throws with git's message when that fails (offline, no such branch). */
+export async function fetchBranch(cwd: string, branch: string): Promise<void> {
+  await ok(cwd, ["fetch", "--quiet", "origin", branch]);
+}
+
+/** Files with uncommitted changes to tracked files (untracked files are not counted). */
+export async function trackedChanges(cwd: string): Promise<string[]> {
+  const out = await ok(cwd, ["status", "--porcelain", "--untracked-files=no"]);
+  // The runner trims the output, so the first line may have lost its leading space: drop the status by pattern.
+  return out === "" ? [] : out.split("\n").map((line) => line.replace(/^\s*\S+\s+/, ""));
+}
+
 export async function fetchMaster(cwd: string): Promise<void> {
   await ok(cwd, ["fetch", "--quiet", "origin", "master"]);
 }

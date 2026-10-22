@@ -8,6 +8,8 @@
 
 import { dirname } from "node:path";
 import { DEFAULT_MESSAGE, parseWait, snoozeLabel } from "./deploy";
+import * as git from "./git";
+import { landedVerdict } from "./landed";
 import { enqueue } from "./queue";
 import { readState } from "./state";
 
@@ -27,14 +29,42 @@ if (delayMs === null) {
   process.exit(1);
 }
 if (flag !== -1) args.splice(flag, 2);
+const explicit = args[0] !== undefined;
 const ref = args[0] ?? "HEAD";
 
-const resolved = Bun.spawnSync(["git", "rev-parse", "--verify", `${ref}^{commit}`]);
-if (resolved.exitCode !== 0) {
-  console.error(`Not a commit here: ${ref}\n${resolved.stderr.toString().trim()}`);
+const cwd = process.cwd();
+let sha: string;
+try {
+  sha = await git.revParse(cwd, `${ref}^{commit}`);
+} catch (error) {
+  console.error(`Not a commit here: ${ref}\n${error instanceof Error ? error.message : error}`);
   process.exit(1);
 }
-const sha = resolved.stdout.toString().trim();
+
+// Only work on origin's default branch can be deployed; a wait on the reader is no snooze.
+const branch = await git.defaultBranch(cwd);
+let fetchError: string | null = null;
+let isAncestor = false;
+if (branch !== null) {
+  try {
+    await git.fetchBranch(cwd, branch);
+    isAncestor = await git.isAncestor(cwd, sha, `origin/${branch}`);
+  } catch (error) {
+    fetchError = error instanceof Error ? error.message : String(error);
+  }
+}
+const verdict = landedVerdict({
+  sha,
+  branch,
+  fetchError,
+  isAncestor,
+  dirty: explicit ? [] : await git.trackedChanges(cwd),
+  explicit,
+});
+if (!verdict.ok) {
+  console.error(verdict.text);
+  process.exit(1);
+}
 
 // The reader's standing wake message, when they saved one; else the default.
 const folder = dirname(import.meta.path);
