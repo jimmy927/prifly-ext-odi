@@ -41,6 +41,8 @@ export async function openBrowser(url: string): Promise<boolean> {
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
+        // `cmd /c start` would otherwise flash a console window on Windows.
+        windowsHide: true,
       });
       const status = await child.exited;
       if (!opener.trustExitCode || status === 0) return true;

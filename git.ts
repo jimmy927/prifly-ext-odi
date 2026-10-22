@@ -10,6 +10,8 @@ async function spawnGit(cwd: string, args: string[]): Promise<Ran> {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    // The host runs detached with no console: without this every git.exe opens a window.
+    windowsHide: true,
   });
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
