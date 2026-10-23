@@ -69,21 +69,30 @@ const shared = newPollCache();
 async function folderOf(
   cache: PollCache,
   cwd: string,
+  machine: string | null,
   repo: string,
   now: number,
 ): Promise<Folder | null> {
-  if (!existsSync(cwd)) {
+  // A folder on another machine cannot be seen from here: git there says whether it is gone.
+  if (machine === null && !existsSync(cwd)) {
     cache.folders.delete(cwd);
     cache.decided.delete(cwd);
     return null;
   }
   const known = cache.folders.get(cwd);
   if (known !== undefined && now - known.at < FOLDER_TTL) return known;
-  const url = await git.originUrl(cwd);
-  const folder = { url, common: isOdiRemote(url, repo) ? await git.commonDir(cwd) : null, at: now };
+  const url = await git.originUrl(cwd, machine);
+  const folder = {
+    url,
+    common: isOdiRemote(url, repo) ? await git.commonDir(cwd, machine) : null,
+    at: now,
+  };
   cache.folders.set(cwd, folder);
   return folder;
 }
+
+/** A git dir and the machine it is on (null: this host). */
+export type Repo = { dir: string; machine: string | null };
 
 type OdiSession = { session: ExtensionSession; head: string; common: string | null };
 
@@ -98,14 +107,16 @@ export async function odiSessions(
   cache: PollCache,
   now: number,
 ): Promise<OdiSession[]> {
+  const machines = new Map(sessions.map(({ cwd, machine }) => [cwd, machine ?? null]));
   const cwds = [...new Set(sessions.map(({ cwd }) => cwd))].filter((cwd) => cwd !== "");
   const found = new Map<string, { head: string; common: string | null }>();
   await Promise.all(
     cwds.map(async (cwd) => {
-      const folder = await folderOf(cache, cwd, repo, now);
+      const machine = machines.get(cwd) ?? null;
+      const folder = await folderOf(cache, cwd, machine, repo, now);
       if (folder === null || !isOdiRemote(folder.url, repo)) return;
       try {
-        found.set(cwd, { head: await git.head(cwd), common: folder.common });
+        found.set(cwd, { head: await git.head(cwd, machine), common: folder.common });
       } catch (caught) {
         // No longer a checkout: asked again next time, not trusted for an hour.
         cache.folders.delete(cwd);
@@ -128,28 +139,31 @@ export const compareUrl = (repo: string, prod: string): string =>
 export const commitUrl = (repo: string, sha: string): string =>
   `https://github.com/${repo}/commit/${sha}`;
 
-async function fetchAll(dirs: string[]): Promise<void> {
-  await Promise.all([...new Set(dirs)].map((dir) => git.fetchMaster(dir)));
+async function fetchAll(repos: Repo[]): Promise<void> {
+  const once = new Map(repos.map((one) => [`${one.machine ?? ""}\0${one.dir}`, one]));
+  await Promise.all([...once.values()].map(({ dir, machine }) => git.fetchMaster(dir, machine)));
 }
 
 /** One folder's deploy state, and the first-seen-live time it may add to `state`. */
 async function decide(
   cwd: string,
+  machine: string | null,
   head: string,
   prod: string,
   previousProd: string | null,
   state: State,
   now: number,
 ): Promise<{ subject: string; state: DeployState }> {
-  const onMaster = await git.isAncestor(cwd, head, MASTER);
-  const inProd = await git.isAncestor(cwd, head, prod);
-  const ownCommits = head !== (await git.forkPoint(cwd, MASTER));
+  const onMaster = await git.isAncestor(cwd, head, MASTER, machine);
+  const inProd = await git.isAncestor(cwd, head, prod, machine);
+  const ownCommits = head !== (await git.forkPoint(cwd, MASTER, machine));
   const decided = deployState(onMaster, inProd, ownCommits);
   if (decided === "live" && state.liveSince[head] === undefined) {
-    const inPreviousProd = previousProd !== null && (await git.isAncestor(cwd, head, previousProd));
+    const inPreviousProd =
+      previousProd !== null && (await git.isAncestor(cwd, head, previousProd, machine));
     if (sawDeploy(previousProd, prod, inPreviousProd)) state.liveSince[head] = now;
   }
-  return { subject: await git.subject(cwd, head), state: decided };
+  return { subject: await git.subject(cwd, head, machine), state: decided };
 }
 
 export async function poll(
@@ -158,25 +172,35 @@ export async function poll(
   sessions: ExtensionSession[],
   now: number,
   cache: PollCache = shared,
-): Promise<{ snapshot: Snapshot; repoDir: string; prod: string }> {
+): Promise<{ snapshot: Snapshot; repoDir: string; repoMachine: string | null; prod: string }> {
   const odi = await odiSessions(sessions, config.repo, cache, now);
-  const dirs = odi.flatMap(({ common }) => common ?? []);
-  // A remembered checkout may be from another machine (a Linux path in a state file copied to Windows).
-  const remembered = state.repoDir !== "" && existsSync(state.repoDir) ? state.repoDir : "";
-  const repoDir = dirs[0] ?? remembered;
-  if (repoDir === "") throw new Error("No ODI session is open and no ODI checkout is remembered.");
+  const repos: Repo[] = odi.flatMap(({ session, common }) =>
+    common === null ? [] : [{ dir: common, machine: session.machine ?? null }],
+  );
+  // A remembered checkout on this host may be gone (a Linux path in a state file copied to Windows);
+  // one on a machine cannot be looked at from here, and git there says if it is gone.
+  const remembered: Repo | null =
+    state.repoDir !== "" && (state.repoMachine !== null || existsSync(state.repoDir))
+      ? { dir: state.repoDir, machine: state.repoMachine }
+      : null;
+  const repo = repos[0] ?? remembered;
+  if (repo === null) throw new Error("No ODI session is open and no ODI checkout is remembered.");
+  const repoDir = repo.dir;
   const prod = await prodSha(config.healthcheckUrl);
   const previousProd = state.prod?.sha ?? null;
   if (state.prod?.sha !== prod) {
     state.prod = { sha: prod, since: state.prod === null ? null : now };
   }
-  await fetchAll([...dirs, repoDir]);
+  await fetchAll([...repos, repo]);
 
   // Master once per repo; with HEAD and prod it says whether a folder's decision still holds.
   const masters = new Map<string, string>();
+  const masterDirs = new Map(
+    odi.map(({ session, common }) => [common ?? session.cwd, session.machine ?? null]),
+  );
   await Promise.all(
-    [...new Set(odi.map(({ session, common }) => common ?? session.cwd))].map(async (dir) => {
-      masters.set(dir, await git.revParse(dir, MASTER));
+    [...masterDirs].map(async ([dir, machine]) => {
+      masters.set(dir, await git.revParse(dir, MASTER, machine));
     }),
   );
 
@@ -185,12 +209,13 @@ export async function poll(
   const decided = new Map<string, Decided>();
   const uncommitted = new Map<string, boolean>();
   await Promise.all(
-    [...folders].map(async ([cwd, { head, common }]) => {
-      uncommitted.set(cwd, await git.hasUncommitted(cwd));
+    [...folders].map(async ([cwd, { session, head, common }]) => {
+      const machine = session.machine ?? null;
+      uncommitted.set(cwd, await git.hasUncommitted(cwd, machine));
       const key = `${head} ${prod} ${masters.get(common ?? cwd)}`;
       let known = cache.decided.get(cwd);
       if (known?.key !== key) {
-        known = { key, ...(await decide(cwd, head, prod, previousProd, state, now)) };
+        known = { key, ...(await decide(cwd, machine, head, prod, previousProd, state, now)) };
         cache.decided.set(cwd, known);
       }
       decided.set(cwd, known);
@@ -211,13 +236,14 @@ export async function poll(
     };
   });
 
-  const commits: Commit[] = await git.commitsBetween(repoDir, prod, MASTER);
-  const steps = await git.stepsBetween(repoDir, prod, MASTER);
+  const commits: Commit[] = await git.commitsBetween(repoDir, prod, MASTER, repo.machine);
+  const steps = await git.stepsBetween(repoDir, prod, MASTER, repo.machine);
   const heads: SessionHead[] = rows
     .filter((row) => row.state === "waiting")
     .map((row) => ({ id: row.id, title: row.title, head: row.sha }));
   return {
     repoDir,
+    repoMachine: repo.machine,
     prod,
     snapshot: {
       at: now,

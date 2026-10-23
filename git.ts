@@ -1,9 +1,14 @@
-/** Read-only git, plus the one fetch. Every function takes the checkout to run in. */
+/**
+ * Read-only git, plus the one fetch. Every function takes the checkout to run
+ * in and the machine it is on (null or left out: this host).
+ */
 
 import type { Commit, Introduced } from "./grouping";
+import type { ExtensionApi } from "./prifly-api";
 
 type Ran = { code: number; out: string; err: string };
-export type Runner = (cwd: string, args: string[]) => Promise<Ran>;
+type Machine = string | null | undefined;
+export type Runner = (cwd: string, args: string[], machine: Machine) => Promise<Ran>;
 
 async function spawnGit(cwd: string, args: string[]): Promise<Ran> {
   const child = Bun.spawn(["git", "-C", cwd, ...args], {
@@ -25,6 +30,8 @@ async function spawnGit(cwd: string, args: string[]): Promise<Ran> {
 export const CONCURRENCY = 4;
 
 let spawn: Runner = spawnGit;
+/** The host's `api.git` while this prifly has "git-there"; else git is spawned here. */
+let there: Runner | null = null;
 let running = 0;
 const waiting: (() => void)[] = [];
 
@@ -33,11 +40,28 @@ export function setRunner(runner: Runner | null): void {
   spawn = runner ?? spawnGit;
 }
 
-async function run(cwd: string, args: string[]): Promise<Ran> {
+/**
+ * Run git through the host where it offers that ("git-there"): a checkout on
+ * another machine (WSL) does not exist on this one. An older prifly keeps
+ * spawning git here. Null stops using a host.
+ */
+export function useHost(api: ExtensionApi | null): void {
+  if (api?.features?.includes("git-there") !== true || typeof api.git !== "function") {
+    there = null;
+    return;
+  }
+  const hostGit = api.git.bind(api);
+  there = async (cwd, args, machine) => {
+    const { code, out, err } = await hostGit(cwd, args, machine);
+    return { code, out: out.trim(), err: err.trim() };
+  };
+}
+
+async function run(cwd: string, args: string[], machine: Machine): Promise<Ran> {
   if (running >= CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve));
   else running++;
   try {
-    return await spawn(cwd, args);
+    return await (there ?? spawn)(cwd, args, machine);
   } finally {
     // Hand the slot straight to the next waiter, else free it.
     const next = waiting.shift();
@@ -46,24 +70,24 @@ async function run(cwd: string, args: string[]): Promise<Ran> {
   }
 }
 
-async function ok(cwd: string, args: string[]): Promise<string> {
-  const { code, out, err } = await run(cwd, args);
+async function ok(cwd: string, args: string[], machine: Machine): Promise<string> {
+  const { code, out, err } = await run(cwd, args, machine);
   if (code !== 0) throw new Error(`git ${args.join(" ")} failed (${code}): ${err}`);
   return out;
 }
 
 /** The commit a ref (`origin/master`) points at. */
-export function revParse(cwd: string, ref: string): Promise<string> {
-  return ok(cwd, ["rev-parse", ref]);
+export function revParse(cwd: string, ref: string, machine?: Machine): Promise<string> {
+  return ok(cwd, ["rev-parse", ref], machine);
 }
 
-export function head(cwd: string): Promise<string> {
-  return ok(cwd, ["rev-parse", "HEAD"]);
+export function head(cwd: string, machine?: Machine): Promise<string> {
+  return ok(cwd, ["rev-parse", "HEAD"], machine);
 }
 
 /** The checked-out branch, or null when HEAD is detached. */
-export async function branchName(cwd: string): Promise<string | null> {
-  const { code, out } = await run(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
+export async function branchName(cwd: string, machine?: Machine): Promise<string | null> {
+  const { code, out } = await run(cwd, ["symbolic-ref", "--short", "-q", "HEAD"], machine);
   return code === 0 ? out : null;
 }
 
@@ -72,88 +96,105 @@ export async function branchName(cwd: string): Promise<string | null> {
  * first reflog entry), else where HEAD leaves origin/master. A HEAD equal to it
  * means the session has no commits of its own. Master itself has no such start.
  */
-export async function forkPoint(cwd: string, master: string): Promise<string> {
-  const branch = await branchName(cwd);
+export async function forkPoint(cwd: string, master: string, machine?: Machine): Promise<string> {
+  const branch = await branchName(cwd, machine);
   if (branch !== null && `origin/${branch}` !== master) {
-    const { code, out } = await run(cwd, [
-      "reflog",
-      "show",
-      "--format=%H%x1f%gs",
-      `refs/heads/${branch}`,
-    ]);
+    const { code, out } = await run(
+      cwd,
+      ["reflog", "show", "--format=%H%x1f%gs", `refs/heads/${branch}`],
+      machine,
+    );
     const [sha = "", message = ""] = (out.split("\n").at(-1) ?? "").split("\x1f");
     if (code === 0 && message.startsWith("branch: Created from")) return sha;
   }
-  return ok(cwd, ["merge-base", "HEAD", master]);
+  return ok(cwd, ["merge-base", "HEAD", master], machine);
 }
 
 /** Whether the working tree has uncommitted changes (tracked or untracked). */
-export async function hasUncommitted(cwd: string): Promise<boolean> {
-  return (await ok(cwd, ["status", "--porcelain"])) !== "";
+export async function hasUncommitted(cwd: string, machine?: Machine): Promise<boolean> {
+  return (await ok(cwd, ["status", "--porcelain"], machine)) !== "";
 }
 
-export function subject(cwd: string, sha: string): Promise<string> {
-  return ok(cwd, ["log", "-1", "--format=%s", sha]);
+export function subject(cwd: string, sha: string, machine?: Machine): Promise<string> {
+  return ok(cwd, ["log", "-1", "--format=%s", sha], machine);
 }
 
 /** The one place all worktrees of a checkout share; a fetch there serves every one. */
-export async function commonDir(cwd: string): Promise<string | null> {
-  const { code, out } = await run(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+export async function commonDir(cwd: string, machine?: Machine): Promise<string | null> {
+  const { code, out } = await run(
+    cwd,
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    machine,
+  );
   return code === 0 ? out : null;
 }
 
-export async function originUrl(cwd: string): Promise<string | null> {
-  const { code, out } = await run(cwd, ["remote", "get-url", "origin"]);
+export async function originUrl(cwd: string, machine?: Machine): Promise<string | null> {
+  const { code, out } = await run(cwd, ["remote", "get-url", "origin"], machine);
   return code === 0 ? out : null;
 }
 
 /** The remote's default branch: `origin/HEAD` when set, else master, then main; null when neither exists. */
-export async function defaultBranch(cwd: string): Promise<string | null> {
-  const head = await run(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+export async function defaultBranch(cwd: string, machine?: Machine): Promise<string | null> {
+  const head = await run(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], machine);
   if (head.code === 0 && head.out.startsWith("origin/")) return head.out.slice("origin/".length);
   for (const name of ["master", "main"]) {
-    const { code } = await run(cwd, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `refs/remotes/origin/${name}`,
-    ]);
+    const { code } = await run(
+      cwd,
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${name}`],
+      machine,
+    );
     if (code === 0) return name;
   }
   return null;
 }
 
 /** Fetch one branch of origin; throws with git's message when that fails (offline, no such branch). */
-export async function fetchBranch(cwd: string, branch: string): Promise<void> {
-  await ok(cwd, ["fetch", "--quiet", "origin", branch]);
+export async function fetchBranch(cwd: string, branch: string, machine?: Machine): Promise<void> {
+  await ok(cwd, ["fetch", "--quiet", "origin", branch], machine);
 }
 
 /** Files with uncommitted changes to tracked files (untracked files are not counted). */
-export async function trackedChanges(cwd: string): Promise<string[]> {
-  const out = await ok(cwd, ["status", "--porcelain", "--untracked-files=no"]);
+export async function trackedChanges(cwd: string, machine?: Machine): Promise<string[]> {
+  const out = await ok(cwd, ["status", "--porcelain", "--untracked-files=no"], machine);
   // The runner trims the output, so the first line may have lost its leading space: drop the status by pattern.
   return out === "" ? [] : out.split("\n").map((line) => line.replace(/^\s*\S+\s+/, ""));
 }
 
-export async function fetchMaster(cwd: string): Promise<void> {
-  await ok(cwd, ["fetch", "--quiet", "origin", "master"]);
+export async function fetchMaster(cwd: string, machine?: Machine): Promise<void> {
+  await ok(cwd, ["fetch", "--quiet", "origin", "master"], machine);
 }
 
 /** `git merge-base --is-ancestor`: 0 yes, 1 no; anything else (a commit this checkout lacks) throws. */
-export async function isAncestor(cwd: string, ancestor: string, of: string): Promise<boolean> {
-  const { code, err } = await run(cwd, ["merge-base", "--is-ancestor", ancestor, of]);
+export async function isAncestor(
+  cwd: string,
+  ancestor: string,
+  of: string,
+  machine?: Machine,
+): Promise<boolean> {
+  const { code, err } = await run(cwd, ["merge-base", "--is-ancestor", ancestor, of], machine);
   if (code === 0) return true;
   if (code === 1) return false;
   throw new Error(`git merge-base --is-ancestor ${ancestor} ${of} failed (${code}): ${err}`);
 }
 
-export async function countBetween(cwd: string, from: string, to: string): Promise<number> {
-  return Number(await ok(cwd, ["rev-list", "--count", `${from}..${to}`]));
+export async function countBetween(
+  cwd: string,
+  from: string,
+  to: string,
+  machine?: Machine,
+): Promise<number> {
+  return Number(await ok(cwd, ["rev-list", "--count", `${from}..${to}`], machine));
 }
 
 /** Newest first. */
-export async function commitsBetween(cwd: string, from: string, to: string): Promise<Commit[]> {
-  const out = await ok(cwd, ["log", "--format=%H%x1f%an%x1f%s%x1f%cI", `${from}..${to}`]);
+export async function commitsBetween(
+  cwd: string,
+  from: string,
+  to: string,
+  machine?: Machine,
+): Promise<Commit[]> {
+  const out = await ok(cwd, ["log", "--format=%H%x1f%an%x1f%s%x1f%cI", `${from}..${to}`], machine);
   return out === ""
     ? []
     : out.split("\n").map((line) => {
@@ -163,12 +204,17 @@ export async function commitsBetween(cwd: string, from: string, to: string): Pro
 }
 
 /** Each first-parent step between from and to, with the commits it brought in. */
-export async function stepsBetween(cwd: string, from: string, to: string): Promise<Introduced[]> {
-  const list = await ok(cwd, ["rev-list", "--first-parent", `${from}..${to}`]);
+export async function stepsBetween(
+  cwd: string,
+  from: string,
+  to: string,
+  machine?: Machine,
+): Promise<Introduced[]> {
+  const list = await ok(cwd, ["rev-list", "--first-parent", `${from}..${to}`], machine);
   if (list === "") return [];
   return Promise.all(
     list.split("\n").map(async (sha) => {
-      const brought = await ok(cwd, ["rev-list", sha, `^${sha}^1`]);
+      const brought = await ok(cwd, ["rev-list", sha, `^${sha}^1`], machine);
       return { sha, commits: brought === "" ? [] : brought.split("\n") };
     }),
   );

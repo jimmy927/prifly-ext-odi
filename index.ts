@@ -47,7 +47,7 @@ import type {
   SnoozeOption,
 } from "./prifly-api";
 import { drain, queueDir, type Snooze } from "./queue";
-import { watchBranches } from "./ref-watch";
+import { watchCheckout } from "./ref-watch";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
@@ -79,8 +79,9 @@ type World = {
   running: boolean;
   /** A tick was asked for while one ran: it runs once more when that one ends. */
   again: boolean;
-  /** The git dir whose branches `unwatchBranches` stops following; "" for none. */
+  /** The git dir (and its machine) whose branches `unwatchBranches` stops following; "" for none. */
   watchedRepo: string;
+  watchedMachine: string | null;
   unwatchBranches: () => void;
   /** The support-ticket launcher and the tickets on banners. */
   support: Support;
@@ -99,10 +100,12 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     running: false,
     again: false,
     watchedRepo: "",
+    watchedMachine: null,
     unwatchBranches: () => undefined,
     support: await loadSupport(api, odiBase(config), () => show(current)),
   };
   world = current;
+  git.useHost(api);
   await mkdir(queueDir(api.folder), { recursive: true });
   // A request from `odi-snooze-until-deployed` is picked up at once, not at the next poll.
   const watcher = watch(queueDir(api.folder), () => void tick(current));
@@ -113,6 +116,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     clearInterval(timer);
     watcher.close();
     current.unwatchBranches();
+    git.useHost(null);
     world = null;
   };
 }
@@ -122,12 +126,12 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
  * the next timer tick, so the chip and the snooze entries follow it at once.
  */
 function followBranches(at: World): void {
-  const repoDir = at.state.repoDir;
-  if (repoDir === at.watchedRepo) return;
+  const { repoDir, repoMachine } = at.state;
+  if (repoDir === at.watchedRepo && repoMachine === at.watchedMachine) return;
   at.unwatchBranches();
   at.watchedRepo = repoDir;
-  at.unwatchBranches =
-    repoDir === "" ? () => undefined : watchBranches(repoDir, () => void tick(at));
+  at.watchedMachine = repoMachine;
+  at.unwatchBranches = watchCheckout(repoDir, repoMachine, () => void tick(at));
 }
 
 async function tick(at: World): Promise<void> {
@@ -141,7 +145,7 @@ async function tick(at: World): Promise<void> {
   try {
     for (const request of await drain(at.api.folder)) queue(at, request);
     await refreshSupport(at);
-    const { snapshot, prod, repoDir } = await poll(
+    const { snapshot, prod, repoDir, repoMachine } = await poll(
       at.config,
       at.state,
       at.api.sessions(),
@@ -150,8 +154,9 @@ async function tick(at: World): Promise<void> {
     at.snapshot = snapshot;
     at.error = null;
     at.state.repoDir = repoDir;
+    at.state.repoMachine = repoMachine;
     followBranches(at);
-    await wake(at, prod, repoDir);
+    await wake(at, prod, repoDir, repoMachine);
     prune(at);
     show(at);
   } catch (caught) {
@@ -198,14 +203,22 @@ function queue(at: World, request: Snooze): void {
  * deploy has run out, is woken with its message and dropped. One still inside
  * its delay is relabelled with when it wakes, once.
  */
-async function wake(at: World, prod: string, repoDir: string): Promise<void> {
+async function wake(
+  at: World,
+  prod: string,
+  repoDir: string,
+  repoMachine: string | null,
+): Promise<void> {
   const now = Date.now();
   const kept: Snooze[] = [];
   for (const entry of at.state.snoozes) {
-    const cwd = at.api.sessions().find((session) => session.id === entry.sessionId)?.cwd || repoDir;
+    const session = at.api.sessions().find((one) => one.id === entry.sessionId);
+    const cwd = session?.cwd || repoDir;
+    // The machine goes with the folder: a session without a cwd is checked in the repo's.
+    const machine = session?.cwd ? (session.machine ?? null) : repoMachine;
     let live = false;
     try {
-      live = await git.isAncestor(cwd, entry.sha, prod);
+      live = await git.isAncestor(cwd, entry.sha, prod, machine);
     } catch (caught) {
       // A commit this checkout does not have: it stays snoozed, and the log says why.
       at.api.log("snooze_check_failed", { sha: entry.sha, message: String(caught) });

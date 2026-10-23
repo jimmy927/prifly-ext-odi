@@ -326,7 +326,17 @@ export type AccountInfo = {
 };
 
 /** A session the host knows, for an extension to match its things against. */
-export type ExtensionSession = { id: string; title: string; cwd: string; state: string };
+export type ExtensionSession = {
+  id: string;
+  title: string;
+  cwd: string;
+  state: string;
+  /**
+   * The machine the session's checkout is on (e.g. "wsl-ubuntu-20.04"); null or
+   * absent for this host. Where `api.features` includes "git-there".
+   */
+  machine?: string | null;
+};
 
 /**
  * One machine an extension offers sessions to use — a rented Vast.ai box —
@@ -446,6 +456,16 @@ export type ExtensionApi = {
    * Where `api.features` includes "open-url"; absent on an older prifly.
    */
   openUrl?: (url: string) => Promise<boolean>;
+  /**
+   * Run one git command in `cwd`, where the checkout is: `machine` null or
+   * absent is this host, a machine id runs it there through its node agent.
+   * Where `api.features` includes "git-there"; absent on an older prifly.
+   */
+  git?: (
+    cwd: string,
+    args: string[],
+    machine?: string | null,
+  ) => Promise<{ code: number; out: string; err: string }>;
   /**
    * The vault's API tokens this extension's manifest names under `vault`.
    * Absent on a prifly host older than "extension vault".

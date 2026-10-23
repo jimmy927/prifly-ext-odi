@@ -26,3 +26,18 @@ export function watchBranches(repoDir: string, changed: () => void, settleMs = 2
     watcher.close();
   };
 }
+
+/**
+ * `watchBranches` for the poll's checkout: nothing for none (`""`) or one on
+ * another machine, which this host's file watcher cannot see; the timer poll
+ * covers it.
+ */
+export function watchCheckout(
+  repoDir: string,
+  machine: string | null,
+  changed: () => void,
+  settleMs?: number,
+): () => void {
+  if (repoDir === "" || machine !== null) return () => undefined;
+  return watchBranches(repoDir, changed, settleMs);
+}

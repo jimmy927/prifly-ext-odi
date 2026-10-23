@@ -19,6 +19,8 @@ export type State = {
   prod: { sha: string; since: number | null } | null;
   /** An ODI checkout's git dir, remembered for when no ODI session is open. */
   repoDir: string;
+  /** The machine `repoDir` is on (a WSL distro); null for this host. */
+  repoMachine: string | null;
   /** The reader's standing wake message ("Always this one"), applied to every ODI session; null asks each time. */
   wakeMessage: string | null;
 };
@@ -72,6 +74,7 @@ export function parseState(raw: unknown): State {
         ? { sha: prod["sha"], since: typeof prod["since"] === "number" ? prod["since"] : null }
         : null,
     repoDir: savedText(given["repoDir"]) ?? "",
+    repoMachine: savedText(given["repoMachine"]),
     wakeMessage: savedText(given["wakeMessage"]),
   };
 }
