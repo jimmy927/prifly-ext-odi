@@ -222,6 +222,12 @@ describe("isOdiRemote", () => {
     expect(isOdiRemote("https://github.com/artemisrec/odi-other", "artemisrec/odi")).toBe(false);
     expect(isOdiRemote(null, "artemisrec/odi")).toBe(false);
   });
+
+  test("the repo's former name, which GitHub still redirects", () => {
+    expect(isOdiRemote("ssh://git@github.com/Morpheus-Tribe/odi", "artemisrec/odi")).toBe(true);
+    expect(isOdiRemote("https://github.com/morpheus-tribe/odi.git", "artemisrec/odi")).toBe(true);
+    expect(isOdiRemote("https://github.com/Morpheus-Tribe/odi-data", "artemisrec/odi")).toBe(false);
+  });
 });
 
 test("parseSnooze rejects what is not a request", () => {

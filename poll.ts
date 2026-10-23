@@ -36,8 +36,16 @@ export type Snapshot = {
 
 export const MASTER = "origin/master";
 
+/** Names a repo had before a rename; GitHub still redirects them, so older checkouts keep them as origin. */
+const FORMER_NAMES: Record<string, string[]> = { "artemisrec/odi": ["Morpheus-Tribe/odi"] };
+
 export function isOdiRemote(url: string | null, repo: string): boolean {
-  return url !== null && new RegExp(`[:/]${repo}(\\.git)?/?$`).test(url);
+  if (url === null) return false;
+  return [repo, ...(FORMER_NAMES[repo] ?? [])].some((name) => {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // GitHub names are case-insensitive.
+    return new RegExp(`[:/]${escaped}(\\.git)?/?$`, "i").test(url);
+  });
 }
 
 /** How long a folder's origin URL is trusted before it is asked again. */
@@ -153,7 +161,9 @@ export async function poll(
 ): Promise<{ snapshot: Snapshot; repoDir: string; prod: string }> {
   const odi = await odiSessions(sessions, config.repo, cache, now);
   const dirs = odi.flatMap(({ common }) => common ?? []);
-  const repoDir = dirs[0] ?? state.repoDir;
+  // A remembered checkout may be from another machine (a Linux path in a state file copied to Windows).
+  const remembered = state.repoDir !== "" && existsSync(state.repoDir) ? state.repoDir : "";
+  const repoDir = dirs[0] ?? remembered;
   if (repoDir === "") throw new Error("No ODI session is open and no ODI checkout is remembered.");
   const prod = await prodSha(config.healthcheckUrl);
   const previousProd = state.prod?.sha ?? null;

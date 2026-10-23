@@ -107,6 +107,14 @@ describe("a poll over many sessions", () => {
     expect(cache.decided.size).toBe(0);
   });
 
+  test("a remembered checkout missing on this machine is not fetched", async () => {
+    fakeGit();
+    const state = parseState({ repoDir: "/home/nobody/src/odi/.git" });
+    await expect(poll(config, state, [], 0, newPollCache())).rejects.toThrow(
+      "No ODI session is open and no ODI checkout is remembered.",
+    );
+  });
+
   test("a second tick with nothing changed does only the cheap per-folder calls", async () => {
     const fake = fakeGit();
     const dirs = folders(5);
