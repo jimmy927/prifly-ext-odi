@@ -439,6 +439,13 @@ export type ExtensionVaultApi = {
 };
 
 export type ExtensionApi = {
+  /** What this prifly accepts beyond the first version, by name: "open-url" … Absent on an older one. */
+  features?: readonly string[];
+  /**
+   * Open `url` (http or https) in the reader's own browser; whether one opened.
+   * Where `api.features` includes "open-url"; absent on an older prifly.
+   */
+  openUrl?: (url: string) => Promise<boolean>;
   /**
    * The vault's API tokens this extension's manifest names under `vault`.
    * Absent on a prifly host older than "extension vault".

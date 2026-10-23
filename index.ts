@@ -33,7 +33,7 @@ import {
   wakingLabel,
 } from "./deploy";
 import * as git from "./git";
-import { openBrowser } from "./open-browser";
+import { openUrl } from "./open-url";
 import { commitUrl, poll, type Snapshot } from "./poll";
 import type {
   ActionPicked,
@@ -319,8 +319,8 @@ export async function action(
   const snapshot = at.snapshot;
   if (snapshot === null) throw new Error("Prod has not been read yet.");
   if (actionId === "log") {
-    await openBrowser(snapshot.compareUrl);
-    return `Opened ${snapshot.compareUrl}`;
+    const opened = await openUrl(at.api, snapshot.compareUrl);
+    return opened ? `Opened ${snapshot.compareUrl}` : `Could not open ${snapshot.compareUrl}`;
   }
   if (actionId === "wake-message") {
     return snoozeUntilDeployed(at, snapshot, sessionOfKey(key), 0, true);

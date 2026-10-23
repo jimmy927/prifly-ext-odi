@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { head, setRunner } from "../git";
-import { openBrowser } from "../open-browser";
 
 // The host runs detached with no console on Windows, so a child started
 // without windowsHide opens a visible terminal window.
@@ -32,11 +31,4 @@ test("git is spawned with windowsHide", async () => {
   await head(".");
   expect(seen.options).toHaveLength(1);
   expect(seen.options[0]?.["windowsHide"]).toBe(true);
-});
-
-test("the browser opener is spawned with windowsHide", async () => {
-  const seen = recordSpawn();
-  await openBrowser("https://example.com/?a=1&b=2");
-  expect(seen.options.length).toBeGreaterThan(0);
-  for (const options of seen.options) expect(options["windowsHide"]).toBe(true);
 });
