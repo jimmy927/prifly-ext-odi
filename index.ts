@@ -474,8 +474,23 @@ export function choices(_launchId: string, query: string): Promise<LaunchChoice[
   return supportChoices(here().support, query);
 }
 
+/** A click on any of this extension's chips lands here, the deploy chip's too: only a ticket's key is a ticket. */
 export function open(_launchId: string, key: string): Promise<LaunchItem> {
-  return supportOpen(here().support, key);
+  const at = here();
+  if (!key.startsWith("deploy:")) return supportOpen(at.support, key);
+  const snapshot = at.snapshot;
+  const row = snapshot?.sessions.find((session) => session.id === sessionOfKey(key));
+  if (snapshot === null || row === undefined) {
+    return Promise.resolve({ title: "Deploy", markdown: "Prod has not been read yet." });
+  }
+  return Promise.resolve({
+    title: `Deploy · ${short(row.sha)} ${row.subject}`.trim(),
+    url: snapshot.compareUrl,
+    markdown: [
+      `Commit ${short(row.sha)}: ${row.state}`,
+      `Prod runs ${short(snapshot.prodSha)}; ${snapshot.count} undeployed commits on master.`,
+    ].join("\n\n"),
+  });
 }
 
 export function move(_launchId: string, key: string, column: string): Promise<void> {
