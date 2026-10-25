@@ -98,6 +98,12 @@ export type Decoration = {
    * status bar then draws that panel's button instead of a chip.
    */
   panel?: string | undefined;
+  /**
+   * Also drawn, as a compact chip, in the session's git status row beside its
+   * branch and commit. Where `api.features` includes "git-row-decorations";
+   * an older prifly ignores it.
+   */
+  gitRow?: boolean | undefined;
 };
 
 /**

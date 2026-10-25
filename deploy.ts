@@ -212,6 +212,8 @@ export function deployChip(input: ChipInput): Decoration {
     key: chipKey(input.sessionId),
     icon: "cloud",
     actions: actions(state, input.standingMessage === true),
+    // Beside the branch and commit too: whether that commit is live is read there.
+    gitRow: true,
   } as const;
   if (state === "no-commits") {
     const details = [commit, "The branch has no commits of its own"];
