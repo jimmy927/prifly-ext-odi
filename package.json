@@ -6,8 +6,8 @@
   "description": "A prifly extension: whether each ODI session's commit is live on prod, snooze a session until it is, and what is waiting to be deployed.",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
-    "check": "biome check ."
+    "typecheck": "bun x --bun tsc --noEmit",
+    "check": "bun x --bun biome check ."
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.14",
