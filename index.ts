@@ -505,7 +505,14 @@ export function launch(
   how?: { again: boolean },
 ): Promise<Launch> {
   const at = here();
-  return supportLaunch(at.support, key, input, how?.again === true, checkoutOf(at.state.repoDir));
+  return supportLaunch(
+    at.support,
+    key,
+    input,
+    how?.again === true,
+    checkoutOf(at.state.repoDir),
+    at.state.repoMachine,
+  );
 }
 
 export function launched(_launchId: string, key: string, sessionId: string): Promise<void> {

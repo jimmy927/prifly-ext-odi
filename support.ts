@@ -353,6 +353,7 @@ export async function supportLaunch(
   input: string,
   again: boolean,
   cwd: string,
+  machine: string | null = null,
 ): Promise<Launch> {
   if (key === SETUP_KEY) return { prompt: "", message: MISSING_TEXT };
   const id = ticketOf(key);
@@ -363,7 +364,7 @@ export async function supportLaunch(
       message: `#${id} is already a session: “${already[0]?.title ?? ""}”. Pick it on the board to start another one anyway.`,
     };
   }
-  return await ticketLaunch(at, id, cwd);
+  return await ticketLaunch(at, id, cwd, machine);
 }
 
 /**
@@ -372,7 +373,12 @@ export async function supportLaunch(
  * in the turn because a session that has to go and open a screenshot often
  * does not, on disk because that is how it looks again later.
  */
-async function ticketLaunch(at: Support, id: string, cwd: string): Promise<Launch> {
+async function ticketLaunch(
+  at: Support,
+  id: string,
+  cwd: string,
+  machine: string | null,
+): Promise<Launch> {
   const auth = await creds(at);
   const [full, served] = await Promise.all([ticket(auth, id), handoff(auth, id)]);
   const folder = join(at.api.folder, "tickets", String(full.id));
@@ -413,6 +419,8 @@ async function ticketLaunch(at: Support, id: string, cwd: string): Promise<Launc
       carried: images.length,
     }),
     cwd,
+    // The checkout is often in WSL while prifly runs on Windows: the folder only exists there.
+    machine,
     name: short(ticketName(full), 60),
     images,
   };

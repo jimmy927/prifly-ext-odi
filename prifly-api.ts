@@ -241,6 +241,11 @@ export type Launch = {
   prompt: string;
   /** Where to work; left out, the reader chooses as usual. */
   cwd?: string;
+  /**
+   * The machine `cwd` is on (a WSL distro, e.g. "wsl-ubuntu-20.04"); null or
+   * left out for this host. A host without it looks for `cwd` here.
+   */
+  machine?: string | null;
   /** A suggested name for the session and its worktree. */
   name?: string;
   /** A line for the chooser, whether or not a session follows. */
