@@ -223,21 +223,26 @@ export function deployChip(input: ChipInput): Decoration {
   if (state === "unmerged") {
     return { ...base, label: "Not merged", tone: "muted", details: [commit] };
   }
-  if (state === "waiting") {
+  const status =
+    state === "waiting"
+      ? "On master · waiting for deploy"
+      : input.liveSince === undefined
+        ? "Live"
+        : `Live since ${cetTime(input.liveSince)} CET`;
+  const details =
+    state === "waiting"
+      ? [commit, `Prod runs ${short(prodSha)}`, `${input.undeployed} undeployed commits on master`]
+      : [commit, `Prod runs ${short(prodSha)}`];
+  // The commit's status says nothing about work not yet committed on top of it.
+  if (input.uncommitted) {
     return {
       ...base,
-      label: "On master · waiting for deploy",
-      tone: "warning",
-      details: [
-        commit,
-        `Prod runs ${short(prodSha)}`,
-        `${input.undeployed} undeployed commits on master`,
-      ],
+      label: "Uncommitted changes",
+      tone: "muted",
+      details: [`Last commit ${short(sha)}: ${status}`, ...details],
     };
   }
-  const label =
-    input.liveSince === undefined ? "Live" : `Live since ${cetTime(input.liveSince)} CET`;
-  return { ...base, label, tone: "good", details: [commit, `Prod runs ${short(prodSha)}`] };
+  return { ...base, label: status, tone: state === "waiting" ? "warning" : "good", details };
 }
 
 /**

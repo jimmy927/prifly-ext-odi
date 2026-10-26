@@ -88,6 +88,23 @@ describe("deployChip", () => {
   test("unmerged is neutral", () => {
     expect(deployChip({ ...base, state: "unmerged" }).label).toBe("Not merged");
   });
+  test("uncommitted changes on a live commit say so, with the commit's status in the details", () => {
+    const chip = deployChip({
+      ...base,
+      state: "live",
+      liveSince: Date.UTC(2026, 0, 15, 13, 5),
+      uncommitted: true,
+    });
+    expect(chip.label).toBe("Uncommitted changes");
+    expect(chip.tone).toBe("muted");
+    expect(chip.details?.[0]).toBe("Last commit aaaaaaaa: Live since 14:05 CET");
+  });
+  test("uncommitted changes on a waiting commit keep the undeployed count", () => {
+    const chip = deployChip({ ...base, state: "waiting", uncommitted: true });
+    expect(chip.label).toBe("Uncommitted changes");
+    expect(chip.details?.[0]).toBe("Last commit aaaaaaaa: On master · waiting for deploy");
+    expect(chip.details).toContain("9 undeployed commits on master");
+  });
 });
 
 describe("no commits yet", () => {
