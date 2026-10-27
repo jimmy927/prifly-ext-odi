@@ -106,6 +106,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
   };
   world = current;
   git.useHost(api);
+  api.log("activated", await git.version(import.meta.dir));
   await mkdir(queueDir(api.folder), { recursive: true });
   // A request from `odi-snooze-until-deployed` is picked up at once, not at the next poll.
   const watcher = watch(queueDir(api.folder), () => void tick(current));

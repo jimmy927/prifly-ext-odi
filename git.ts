@@ -85,6 +85,18 @@ export function head(cwd: string, machine?: Machine): Promise<string> {
   return ok(cwd, ["rev-parse", "HEAD"], machine);
 }
 
+/** The commit a checkout is at and whether it has uncommitted edits; null and false when that cannot be read (not a git checkout, no git). */
+export async function version(
+  cwd: string,
+  machine?: Machine,
+): Promise<{ sha: string | null; dirty: boolean }> {
+  try {
+    return { sha: await head(cwd, machine), dirty: await hasUncommitted(cwd, machine) };
+  } catch {
+    return { sha: null, dirty: false };
+  }
+}
+
 /** The checked-out branch, or null when HEAD is detached. */
 export async function branchName(cwd: string, machine?: Machine): Promise<string | null> {
   const { code, out } = await run(cwd, ["symbolic-ref", "--short", "-q", "HEAD"], machine);
