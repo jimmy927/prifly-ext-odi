@@ -46,6 +46,7 @@ import type {
   PanelRequest,
   SnoozeOption,
 } from "./prifly-api";
+import { addProdDataChips } from "./prod-data";
 import { drain, queueDir, type Snooze } from "./queue";
 import { rabbitTool } from "./rabbit";
 import { watchCheckout } from "./ref-watch";
@@ -115,6 +116,8 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     ...replyTools(() => supportCreds(current.support)),
     rabbitTool(async (name) => (await api.vault?.read(name)) ?? null),
   ]);
+  // The Prod data chip follows an app starting or stopping at once, not at the next poll.
+  api.onSessionApps?.(() => show(current));
   await tick(current);
   const timer = setInterval(() => void tick(current), current.config.refreshSeconds * 1000);
   return () => {
@@ -279,6 +282,7 @@ function show(at: World): void {
   const snapshot = at.snapshot;
   const bySession: Record<string, Decoration[]> = supportChips(at.support);
   at.api.flag(LAUNCHER, supportFlag(at.support));
+  addProdDataChips(bySession, at.api);
   if (snapshot === null) {
     at.api.show(bySession, []);
     return;

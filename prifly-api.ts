@@ -347,6 +347,12 @@ export type ExtensionSession = {
    * absent for this host. Where `api.features` includes "git-there".
    */
   machine?: string | null;
+  /**
+   * The apps of the session's App tab and their state: `[]` with no runs,
+   * absent for a history-only session. Where `api.features` includes
+   * "session-apps".
+   */
+  apps?: { id: string; state: "starting" | "running" | "failed" | "stopped" }[];
 };
 
 /**
@@ -462,6 +468,13 @@ export type ExtensionVaultApi = {
 export type ExtensionApi = {
   /** What this prifly accepts beyond the first version, by name: "open-url" … Absent on an older one. */
   features?: readonly string[];
+  /**
+   * Called whenever a session's app list or any app's state changes, with that
+   * session; not at activation (read `sessions()` once at start). One handler
+   * per extension. Where `api.features` includes "session-apps"; absent on an
+   * older prifly.
+   */
+  onSessionApps?: (handler: (session: ExtensionSession) => void) => void;
   /**
    * Open `url` (http or https) in the reader's own browser; whether one opened.
    * Where `api.features` includes "open-url"; absent on an older prifly.
