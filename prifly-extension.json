@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "main": "index.ts",
   "bin": "bin",
-  "vault": ["odi-support-api-key"],
+  "vault": ["odi-support-api-key", "odi-prod-rabbitmq"],
   "prompt": "prompt.md",
   "snooze": [
     { "id": "deployed", "label": "Until deployed", "icon": "cloud" },
