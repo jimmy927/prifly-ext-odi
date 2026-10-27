@@ -534,9 +534,14 @@ export type ExtensionApi = {
   /**
    * Send a session a `<prifly-notice>` with `text`. An ended session is
    * resumed, and its snooze is cleared. `delivered` is false when it could
-   * not be sent.
+   * not be sent. `event` marks the notice as a structured event (`sha` is 7–40
+   * hex characters); a host that predates it ignores the argument.
    */
-  prompt(sessionId: string, text: string): Promise<{ delivered: boolean }>;
+  prompt(
+    sessionId: string,
+    text: string,
+    event?: { kind: string; sha: string },
+  ): Promise<{ delivered: boolean }>;
   /**
    * Snooze a session: `until` an epoch ms, or null until this extension wakes
    * it (with `prompt`). Null for the whole argument ends the snooze.

@@ -203,8 +203,8 @@ function queue(at: World, request: Snooze): void {
  * deploy has run out, is woken with its message and dropped. One still inside
  * its delay is relabelled with when it wakes, once.
  */
-async function wake(
-  at: World,
+export async function wake(
+  at: Pick<World, "api" | "state">,
   prod: string,
   repoDir: string,
   repoMachine: string | null,
@@ -236,6 +236,7 @@ async function wake(
     const { delivered } = await at.api.prompt(
       entry.sessionId,
       fillMessage(entry.message, entry.sha, since),
+      { kind: "deploy", sha: entry.sha },
     );
     if (delivered) at.api.log("woke", { session: entry.sessionId, sha: entry.sha });
     else kept.push(entry);
@@ -248,7 +249,7 @@ async function wake(
  * delay. The first poll that says so saves when it wakes and puts that time on
  * the snooze's label.
  */
-function delayed(at: World, entry: Snooze, since: number, now: number): boolean {
+function delayed(at: Pick<World, "api">, entry: Snooze, since: number, now: number): boolean {
   const wakeAt = entry.wakeAt ?? since + entry.delayMs;
   if (now >= wakeAt) return false;
   if (entry.wakeAt === undefined) {
