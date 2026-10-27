@@ -46,6 +46,7 @@ describe("odi_prod_consumers", () => {
     expect(text).toContain("api-token");
     expect(text).toContain("level 1");
     expect(text).toContain("user:password");
+    expect(text).toContain("CELERY_BROKER_URL");
     expect(seen).toEqual([]);
   });
 
@@ -110,8 +111,45 @@ describe("odi_prod_consumers", () => {
   test("a token without a colon is refused before any fetch", async () => {
     const { seen, fetch } = fakeFetch(200);
     const text = await prodConsumers({ readVault: async () => "nocolon", fetch, tailnet });
-    expect(text).toContain("not user:password");
+    expect(text).toContain("neither user:password");
+    expect(text).toContain("CELERY_BROKER_URL");
     expect(seen).toEqual([]);
+  });
+
+  test("an amqp URL token: Basic auth of its percent-decoded user and password", async () => {
+    const { seen, fetch } = fakeFetch(200);
+    const token = "amqp://rabbit:p%40ss@100.94.204.91:5672//";
+    const text = await rabbitTool(async () => `${token}\n`, { fetch, tailnet }).call({}, ctx);
+    expect(seen).toEqual([
+      { url: RABBIT_URL, auth: `Basic ${Buffer.from("rabbit:p@ss").toString("base64")}` },
+    ]);
+    expect(text).toContain("WARNING: 1 of 2");
+    expect(text).not.toContain("p%40ss");
+  });
+
+  test("an amqps URL token works too", async () => {
+    const { seen, fetch } = fakeFetch(200);
+    await rabbitTool(async () => "amqps://u:s%2Fx@broker:5671/vh", { fetch, tailnet }).call(
+      {},
+      ctx,
+    );
+    expect(seen.map((one) => one.auth)).toEqual([
+      `Basic ${Buffer.from("u:s/x").toString("base64")}`,
+    ]);
+  });
+
+  test("an amqp URL without credentials is answered, not sent", async () => {
+    for (const token of [
+      "amqp://100.94.204.91:5672//",
+      "amqp://onlyuser@host:5672//",
+      "amqp://:pw@host//",
+    ]) {
+      const { seen, fetch } = fakeFetch(200);
+      const text = await prodConsumers({ readVault: async () => token, fetch, tailnet });
+      expect(text).toContain("broker URL");
+      expect(text).toContain("both a user and a password");
+      expect(seen).toEqual([]);
+    }
   });
 
   test("tailscale ip output is read line by line, v4 and v6", () => {

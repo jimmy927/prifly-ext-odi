@@ -8,7 +8,7 @@
 
 import type { ExtensionTool } from "./prifly-api";
 
-/** The Vault entry holding `user:password` of a RabbitMQ user with the monitoring tag; the manifest names it under `vault`. */
+/** The Vault entry holding a RabbitMQ user with the monitoring tag, as `user:password` or ODI's broker URL; the manifest names it under `vault`. */
 export const RABBIT_ENTRY = "odi-prod-rabbitmq";
 export const RABBIT_URL = "http://100.94.204.91:15672/api/consumers";
 const TIMEOUT_MS = 10_000;
@@ -32,7 +32,7 @@ export type RabbitDeps = {
 
 export const MISSING_ENTRY = [
   `The Vault entry ${RABBIT_ENTRY} is missing, so prod's RabbitMQ cannot be asked.`,
-  `The reader files it in prifly's Vault: an api-token entry named ${RABBIT_ENTRY} at level 1, whose token is user:password of a RabbitMQ user with the management or monitoring tag on prod.`,
+  `The reader files it in prifly's Vault: an api-token entry named ${RABBIT_ENTRY} at level 1, whose token is user:password, or the broker URL from ODI's .env CELERY_BROKER_URL, of a RabbitMQ user with the management or monitoring tag on prod.`,
 ].join("\n");
 
 /** Addresses from `tailscale ip` output: one per line, v4 and v6; anything else is dropped. */
@@ -117,9 +117,31 @@ export function formatConsumers(consumers: Consumer[], tailnet: Tailnet): string
   return lines.join("\n");
 }
 
-/** Basic auth for a `user:password` token; null when the token has no colon. */
+/** The user and password of an amqp(s):// broker URL, percent-decoded; null when either is missing or the URL is malformed. */
+function brokerUrlCredentials(token: string): { user: string; password: string } | null {
+  try {
+    const url = new URL(token);
+    const user = decodeURIComponent(url.username);
+    const password = decodeURIComponent(url.password);
+    return user === "" || password === "" ? null : { user, password };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Basic auth for the token: an amqp:// or amqps:// broker URL (its user and
+ * password, percent-decoded) or `user:password`. null when the token is
+ * neither: a URL without both, or no colon.
+ */
 export function basicAuth(token: string): string | null {
   const trimmed = token.trim();
+  if (/^amqps?:\/\//i.test(trimmed)) {
+    const found = brokerUrlCredentials(trimmed);
+    return found === null
+      ? null
+      : `Basic ${Buffer.from(`${found.user}:${found.password}`).toString("base64")}`;
+  }
   if (!trimmed.includes(":")) return null;
   return `Basic ${Buffer.from(trimmed).toString("base64")}`;
 }
@@ -130,7 +152,7 @@ export async function prodConsumers(deps: RabbitDeps, signal?: AbortSignal): Pro
   if (token === null || token.trim() === "") return MISSING_ENTRY;
   const auth = basicAuth(token);
   if (auth === null)
-    return `The Vault entry ${RABBIT_ENTRY} is not user:password (no colon in the token). Replace it with the RabbitMQ user and password joined by a colon.`;
+    return `The Vault entry ${RABBIT_ENTRY} is neither user:password (no colon in the token) nor an amqp:// or amqps:// broker URL with both a user and a password. Replace it with user:password, or the broker URL from ODI's .env CELERY_BROKER_URL.`;
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   let response: Response;
   try {
