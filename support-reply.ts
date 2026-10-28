@@ -1,8 +1,11 @@
 /**
- * The MCP tools `odi_support_suggest` and `odi_support_send`: a session drafts
- * a reply on a support ticket for staff to review, or sends one to the reporter
- * after the reader confirms it on prifly's pick card. The calls are made here,
- * in the host, with the support API key from the Vault.
+ * The MCP tools `odi_support_suggest` and `odi_support_send`: a session
+ * proposes a reply on a support ticket, and the reader sees it on prifly's
+ * mail card as the reporter will get it and picks Save as draft (posted for
+ * staff to review in ODI) or Send now (emailed to the reporter), whichever
+ * tool was called. A prifly without that card keeps the old ways: suggest
+ * posts the draft at once, send asks on the pick card. The calls are made
+ * here, in the host, with the support API key from the Vault.
  */
 
 import { basename, resolve } from "node:path";
@@ -15,6 +18,7 @@ import {
   suggest,
   ticketUrl,
 } from "./support-api";
+import { askReply, type MailCardApi } from "./support-reply-card";
 
 const PICTURE_LINE = /^\[picture (\d+)\]$/;
 
@@ -97,13 +101,60 @@ const TEXT_SCHEMA = {
     "The reply to the customer, plain text. A line reading exactly [picture N] places the Nth picture there (1-based).",
 };
 
+type Draft = Awaited<ReturnType<typeof reply>>;
+
+async function postDraft(auth: Creds, args: Record<string, unknown>, draft: Draft): Promise<void> {
+  await suggest(auth, draft.ticket, {
+    text: draft.text,
+    analysis: text(args, "analysis"),
+    model: text(args, "model"),
+    pictures: draft.pictures,
+  });
+}
+
+async function send(auth: Creds, draft: Draft): Promise<string> {
+  const sent = await sendReply(auth, draft.ticket, draft.text, draft.pictures);
+  return `message ${sent.message}, ${sent.sent} picture${sent.sent === 1 ? "" : "s"}`;
+}
+
+/**
+ * Shows the reply on the mail card and does what the reader picked; the
+ * tool's answer, or null on a prifly without the card.
+ */
+async function onCard(
+  api: MailCardApi,
+  auth: Creds,
+  args: Record<string, unknown>,
+  draft: Draft,
+): Promise<string | null> {
+  const analysis = text(args, "analysis");
+  const choice = await askReply(api, auth, {
+    ticket: draft.ticket,
+    text: draft.text,
+    pictures: draft.pictures,
+    ...(analysis === undefined ? {} : { analysis }),
+  });
+  const url = ticketUrl(auth.base, draft.ticket);
+  if (choice === "unavailable") return null;
+  if (choice === null) return "Not done: you cancelled. Nothing was posted or sent.";
+  if (choice === "draft") {
+    await postDraft(auth, args, draft);
+    return `The reader saved it as a draft for staff to review in ODI; nothing reached the reporter: ${url}`;
+  }
+  const notes =
+    analysis === undefined || analysis === ""
+      ? ""
+      : " The staff notes were not posted: they go only with a draft.";
+  return `The reader sent it to the reporter (${await send(auth, draft)}): ${url}.${notes}`;
+}
+
 /** The two tools; `creds` reads the key from the Vault at each call. */
-export function replyTools(creds: () => Promise<Creds>): ExtensionTool[] {
+export function replyTools(api: MailCardApi, creds: () => Promise<Creds>): ExtensionTool[] {
   return [
     {
       name: "odi_support_suggest",
       description:
-        "Post a DRAFT reply on an ODI support ticket (with optional pictures and staff notes) for staff to review in ODI and send themselves. Nothing reaches the reporter. This is the default way to answer a ticket.",
+        "Propose a reply on an ODI support ticket (with optional pictures and staff notes). The reader sees it on a card as the reporter will get it and chooses: Save as draft (posted for staff to review in ODI) or Send now (emailed to the reporter). The answer says which. This is the default way to answer a ticket.",
       inputSchema: {
         type: "object",
         properties: {
@@ -122,19 +173,16 @@ export function replyTools(creds: () => Promise<Creds>): ExtensionTool[] {
       async call(args) {
         const draft = await reply(args);
         const auth = await creds();
-        await suggest(auth, draft.ticket, {
-          text: draft.text,
-          analysis: text(args, "analysis"),
-          model: text(args, "model"),
-          pictures: draft.pictures,
-        });
+        const chosen = await onCard(api, auth, args, draft);
+        if (chosen !== null) return chosen;
+        await postDraft(auth, args, draft);
         return `Draft posted for staff to review: ${ticketUrl(auth.base, draft.ticket)}`;
       },
     },
     {
       name: "odi_support_send",
       description:
-        "SEND a reply on an ODI support ticket to the reporter, by email, at once; it cannot be undone. Only when the user explicitly told you to send this exact text: otherwise use odi_support_suggest. Pass confirm: true; the reader is also asked to confirm on a card before it goes.",
+        "SEND a reply on an ODI support ticket to the reporter, by email; it cannot be undone. Only when the user explicitly told you to send this exact text: otherwise use odi_support_suggest. Pass confirm: true. The reader still sees it on the same card as odi_support_suggest and may save it as a draft instead; the answer says which.",
       inputSchema: {
         type: "object",
         properties: {
@@ -156,6 +204,8 @@ export function replyTools(creds: () => Promise<Creds>): ExtensionTool[] {
         }
         const draft = await reply(args);
         const auth = await creds();
+        const chosen = await onCard(api, auth, args, draft);
+        if (chosen !== null) return chosen;
         const answer = await ctx.pick({
           title: `Send this reply to the reporter of ticket #${draft.ticket}? It is emailed at once.`,
           columns: ["Ticket", "Reply", "Pictures"],
@@ -170,8 +220,7 @@ export function replyTools(creds: () => Promise<Creds>): ExtensionTool[] {
           action: "Send",
         });
         if (answer === null) return "The reader declined: nothing was sent.";
-        const sent = await sendReply(auth, draft.ticket, draft.text, draft.pictures);
-        return `Sent to the reporter (message ${sent.message}, ${sent.sent} picture${sent.sent === 1 ? "" : "s"}): ${ticketUrl(auth.base, draft.ticket)}`;
+        return `Sent to the reporter (${await send(auth, draft)}): ${ticketUrl(auth.base, draft.ticket)}`;
       },
     },
   ];

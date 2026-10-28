@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionToolContext } from "../prifly-api";
+import type { ExtensionApi, ExtensionToolContext } from "../prifly-api";
 import { checkPictureLines, replyTools } from "../support-reply";
+import { replyHtml } from "../support-reply-card";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -43,7 +44,7 @@ describe("picture lines", () => {
   });
 });
 
-const tools = replyTools(async () => creds);
+const tools = replyTools({}, async () => creds);
 const suggestTool = tools[0];
 const sendTool = tools[1];
 
@@ -149,5 +150,98 @@ describe("odi_support_send", () => {
         ctx({ row: 0, amount: null }),
       ),
     ).rejects.toThrow("reply (message 77) was sent");
+  });
+});
+
+describe("the mail card", () => {
+  type Spec = Parameters<NonNullable<ExtensionApi["chooseMail"]>>[0];
+
+  function card(answer: "draft" | "send" | null): { api: ExtensionApi; specs: Spec[] } {
+    const specs: Spec[] = [];
+    const api = {
+      features: ["choose-mail"],
+      chooseMail: async (spec: Spec) => {
+        specs.push(spec);
+        return answer;
+      },
+    } as unknown as ExtensionApi;
+    return { api, specs };
+  }
+
+  const ticketJson = JSON.stringify({ reporter_name: "Maryam", title: "Jobylon import" });
+
+  function odi(): Call[] {
+    return fakeFetch((call) => {
+      if (call.method === undefined) return new Response(ticketJson);
+      if (call.url.endsWith("/reply/")) return new Response('{"id": 77}', { status: 201 });
+      return new Response("{}", { status: 201 });
+    });
+  }
+
+  test("shows the reply as the reporter gets it, pictures by cid", async () => {
+    const { api, specs } = card(null);
+    odi();
+    const [suggestion] = replyTools(api, async () => creds);
+    await suggestion?.call(
+      { ticket: "71", text: "Hej <b>\n[picture 2]", pictures: await pictures(2) },
+      ctx(null),
+    );
+    const mail = specs[0]?.mail;
+    expect(mail?.to).toBe("Maryam");
+    expect(mail?.subject).toBe("Re: Jobylon import (#71)");
+    expect(mail?.images?.map((image) => image.id)).toEqual(["picture-1", "picture-2"]);
+    expect(mail?.images?.[0]?.mimeType).toBe("image/png");
+    expect(mail?.html).toContain("Hej &lt;b&gt;");
+  });
+
+  test("Save as draft posts the suggestion and nothing reaches the reporter", async () => {
+    const calls = odi();
+    const [, sending] = replyTools(card("draft").api, async () => creds);
+    const result = await sending?.call(
+      { ticket: "71", text: "hi", confirm: true },
+      ctx({ row: 0, amount: null }),
+    );
+    expect(result).toContain("saved it as a draft");
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://odi.example/api/v2/support-tickets/71/",
+      "https://odi.example/api/v2/support-tickets/71/suggestion/",
+    ]);
+  });
+
+  test("Send now replies to the reporter, and says the staff notes stayed behind", async () => {
+    const calls = odi();
+    const [suggestion] = replyTools(card("send").api, async () => creds);
+    const result = await suggestion?.call(
+      { ticket: "71", text: "hi", analysis: "notes" },
+      ctx(null),
+    );
+    expect(result).toContain("sent it to the reporter (message 77, 0 pictures)");
+    expect(result).toContain("staff notes were not posted");
+    expect(calls.at(-1)?.url).toBe("https://odi.example/api/v2/support-tickets/71/reply/");
+  });
+
+  test("a cancelled card posts and sends nothing, and the pick card is never shown", async () => {
+    const calls = odi();
+    const context = ctx({ row: 0, amount: null });
+    const [, sending] = replyTools(card(null).api, async () => creds);
+    const result = await sending?.call({ ticket: "71", text: "hi", confirm: true }, context);
+    expect(result).toStartWith("Not done: you cancelled");
+    expect(context.asked).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("replyHtml", () => {
+  const picture = (n: number) => ({
+    name: `p${n}.png`,
+    caption: `cap ${n}`,
+    bytes: new Uint8Array(),
+  });
+
+  test("places named pictures on their line and the rest after the text", () => {
+    const html = replyHtml("a\n[picture 2]\nb", [picture(1), picture(2)]);
+    expect(html.indexOf("cid:picture-2")).toBeLessThan(html.indexOf("b"));
+    expect(html.indexOf("cid:picture-1")).toBeGreaterThan(html.indexOf("b"));
+    expect(html).toContain("<figcaption>cap 2</figcaption>");
   });
 });

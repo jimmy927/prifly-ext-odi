@@ -418,6 +418,31 @@ export type DialogAnswer = { text: string; checked: boolean };
 /** A dialog with number fields, confirmed: each field's value by its `key`, clamped to its range. */
 export type DialogNumbersAnswer = DialogAnswer & { numbers: Record<string, number> };
 
+/** A card asking the reader before a write; see `ExtensionApi.chooseMail`. */
+export type ConfirmSpec = {
+  /** What the write is, in a few words. */
+  title: string;
+  /** What will happen, in a line or two, shown large. */
+  summary: string;
+  /** The human part, shown by a prifly that cannot draw `mail`. */
+  content?: string;
+  /** The technical part, folded under "Details". */
+  details: string;
+};
+
+/** A mail drawn as the recipient will see it. */
+export type ConfirmMail = {
+  from?: string;
+  to: string;
+  subject: string;
+  draft?: boolean;
+  /** The plain text: drawn when there is no `html`. */
+  text: string;
+  /** `cid:` references resolve to `images` by `id`; nothing else is loaded. */
+  html?: string;
+  images?: { id: string; mimeType: string; bytes: Uint8Array }[];
+};
+
 /** What an extension tool asks the reader: prifly's pick card. */
 export type ExtensionPick = {
   title: string;
@@ -577,6 +602,14 @@ export type ExtensionApi = {
   ): Promise<DialogNumbersAnswer | string | null>;
   dialog(spec: DialogSpec & { checkbox: DialogCheckbox }): Promise<DialogAnswer | null>;
   dialog(spec: DialogSpec): Promise<string | null>;
+  /**
+   * Ask the reader what to do with a mail: a card over the session whose tool
+   * call is running, the mail drawn as it goes out, with "Save as draft" and
+   * "Send now". "draft" or "send", null on Cancel or feedback (the host then
+   * answers the call with the reader's note). Where `api.features` includes
+   * "choose-mail"; absent on an older prifly.
+   */
+  chooseMail?: (spec: ConfirmSpec & { mail: ConfirmMail }) => Promise<"draft" | "send" | null>;
   /** A line in the host's log, under `ext.<id>.<event>`. */
   log(event: string, fields?: Record<string, string | number | boolean | null>): void;
   /** The extension's own folder: where it keeps its config. */

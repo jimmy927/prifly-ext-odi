@@ -218,7 +218,7 @@ const MEDIA_TYPES: Record<string, string> = {
   webp: "image/webp",
 };
 
-function mediaTypeOf(name: string): string {
+export function mediaTypeOf(name: string): string {
   return MEDIA_TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
 }
 

@@ -113,7 +113,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
   // A request from `odi-snooze-until-deployed` is picked up at once, not at the next poll.
   const watcher = watch(queueDir(api.folder), () => void tick(current));
   api.tools?.register([
-    ...replyTools(() => supportCreds(current.support)),
+    ...replyTools(api, () => supportCreds(current.support)),
     rabbitTool(async (name) => (await api.vault?.read(name)) ?? null),
   ]);
   // The Prod data chip follows an app starting or stopping at once, not at the next poll.
