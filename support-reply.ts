@@ -5,7 +5,8 @@
  * staff to review in ODI) or Send now (emailed to the reporter), whichever
  * tool was called. A prifly without that card keeps the old ways: suggest
  * posts the draft at once, send asks on the pick card. The calls are made
- * here, in the host, with the support API key from the Vault.
+ * here, in the host, with the support API key from the Vault. Where the card
+ * lets the reader edit the text, the edited text is what is posted or sent.
  */
 
 import { basename, resolve } from "node:path";
@@ -125,8 +126,9 @@ async function onCard(
   api: MailCardApi,
   auth: Creds,
   args: Record<string, unknown>,
-  draft: Draft,
+  original: Draft,
 ): Promise<string | null> {
+  let draft = original;
   const analysis = text(args, "analysis");
   const choice = await askReply(api, auth, {
     ticket: draft.ticket,
@@ -137,15 +139,31 @@ async function onCard(
   const url = ticketUrl(auth.base, draft.ticket);
   if (choice === "unavailable") return null;
   if (choice === null) return "Not done: you cancelled. Nothing was posted or sent.";
-  if (choice === "draft") {
+  const edited = choice.text !== draft.text;
+  if (edited) {
+    // The edit is checked like the proposed text, before anything is posted or sent.
+    const problem =
+      choice.text.trim() === ""
+        ? "The text is empty."
+        : checkPictureLines(choice.text, draft.pictures.length);
+    if (problem !== null)
+      throw new Error(
+        `Not done, the reader's edited text is not usable: ${problem} Nothing was posted or sent.`,
+      );
+    draft = { ...draft, text: choice.text };
+  }
+  const final = edited
+    ? `\nThe reader edited the text first; the final text was:\n${draft.text}`
+    : "";
+  if (choice.choice === "draft") {
     await postDraft(auth, args, draft);
-    return `The reader saved it as a draft for staff to review in ODI; nothing reached the reporter: ${url}`;
+    return `The reader saved it as a draft for staff to review in ODI; nothing reached the reporter: ${url}${final}`;
   }
   const notes =
     analysis === undefined || analysis === ""
       ? ""
       : " The staff notes were not posted: they go only with a draft.";
-  return `The reader sent it to the reporter (${await send(auth, draft)}): ${url}.${notes}`;
+  return `The reader sent it to the reporter (${await send(auth, draft)}): ${url}.${notes}${final}`;
 }
 
 /** The two tools; `creds` reads the key from the Vault at each call. */

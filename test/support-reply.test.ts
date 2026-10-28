@@ -231,6 +231,112 @@ describe("the mail card", () => {
   });
 });
 
+describe("the editable mail card", () => {
+  type EditSpec = Parameters<NonNullable<ExtensionApi["chooseMailEdit"]>>[0];
+  type Edited = { choice: "draft" | "send"; subject: string; text: string } | null;
+
+  function editCard(answer: Edited): { api: ExtensionApi; specs: EditSpec[]; plain: number } {
+    const made = { specs: [] as EditSpec[], plain: 0, api: {} as ExtensionApi };
+    made.api = {
+      features: ["choose-mail", "choose-mail-edit"],
+      chooseMail: async () => {
+        made.plain += 1;
+        return "send";
+      },
+      chooseMailEdit: async (spec: EditSpec) => {
+        made.specs.push(spec);
+        return answer;
+      },
+    } as unknown as ExtensionApi;
+    return made;
+  }
+
+  const ticketJson = JSON.stringify({ reporter_name: "Maryam", title: "Jobylon import" });
+
+  function odi(): Call[] {
+    return fakeFetch((call) => {
+      if (call.method === undefined) return new Response(ticketJson);
+      if (call.url.endsWith("/reply/")) return new Response('{"id": 77}', { status: 201 });
+      return new Response("{}", { status: 201 });
+    });
+  }
+
+  test("the edited text is posted as the draft, and the answer gives it", async () => {
+    const calls = odi();
+    const card = editCard({ choice: "draft", subject: "Other", text: "better\n[picture 1]" });
+    const [suggestion] = replyTools(card.api, async () => creds);
+    const result = await suggestion?.call(
+      { ticket: "71", text: "hi\n[picture 1]", pictures: await pictures(1) },
+      ctx(null),
+    );
+    expect(card.plain).toBe(0);
+    expect(card.specs[0]?.mail.text).toBe("hi\n[picture 1]");
+    expect(result).toContain("saved it as a draft");
+    expect(result).toContain("edited the text");
+    expect(result).toEndWith("better\n[picture 1]");
+    expect(calls.at(-1)?.url).toBe("https://odi.example/api/v2/support-tickets/71/suggestion/");
+    expect((calls.at(-1)?.body as FormData | undefined)?.get("text")).toBe("better\n[picture 1]");
+  });
+
+  test("the edited text is sent, and an unchanged one is not called edited", async () => {
+    const calls = odi();
+    const [, sending] = replyTools(
+      editCard({ choice: "send", subject: "Re", text: "better" }).api,
+      async () => creds,
+    );
+    const result = await sending?.call({ ticket: "71", text: "hi", confirm: true }, ctx(null));
+    expect(result).toContain("sent it to the reporter");
+    expect(result).toEndWith("final text was:\nbetter");
+    expect(JSON.parse(String(calls.at(-1)?.body))).toEqual({ body: "better" });
+
+    const [suggestion] = replyTools(
+      editCard({ choice: "draft", subject: "Re", text: "hi" }).api,
+      async () => creds,
+    );
+    const same = await suggestion?.call({ ticket: "71", text: "hi" }, ctx(null));
+    expect(same).not.toContain("edited");
+  });
+
+  test("a bad edited [picture N] line is an error and nothing is posted or sent", async () => {
+    const calls = odi();
+    const edit = { choice: "send" as const, subject: "Re", text: "hi\n[picture 2]" };
+    const [suggestion, sending] = replyTools(editCard(edit).api, async () => creds);
+    await expect(
+      sending?.call(
+        { ticket: "71", text: "hi", confirm: true, pictures: await pictures(1) },
+        ctx(null),
+      ),
+    ).rejects.toThrow("Line 2");
+    await expect(
+      suggestion?.call({ ticket: "71", text: "hi", pictures: await pictures(1) }, ctx(null)),
+    ).rejects.toThrow("Nothing was posted or sent");
+    expect(calls.every((call) => call.method === undefined)).toBe(true);
+  });
+
+  test("a cancelled edit card does nothing", async () => {
+    const calls = odi();
+    const context = ctx({ row: 0, amount: null });
+    const [, sending] = replyTools(editCard(null).api, async () => creds);
+    const result = await sending?.call({ ticket: "71", text: "hi", confirm: true }, context);
+    expect(result).toStartWith("Not done: you cancelled");
+    expect(context.asked).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("an older prifly without choose-mail-edit falls back to chooseMail", async () => {
+    const calls = odi();
+    const card = editCard({ choice: "draft", subject: "Re", text: "ignored" });
+    const older = { ...card.api, features: ["choose-mail"] } as ExtensionApi;
+    const [, sending] = replyTools(older, async () => creds);
+    const result = await sending?.call({ ticket: "71", text: "hi", confirm: true }, ctx(null));
+    expect(card.plain).toBe(1);
+    expect(card.specs).toHaveLength(0);
+    expect(result).toContain("sent it to the reporter");
+    expect(result).not.toContain("edited");
+    expect(JSON.parse(String(calls.at(-1)?.body))).toEqual({ body: "hi" });
+  });
+});
+
 describe("replyHtml", () => {
   const picture = (n: number) => ({
     name: `p${n}.png`,

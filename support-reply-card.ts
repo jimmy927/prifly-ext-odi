@@ -1,9 +1,10 @@
 /**
  * The reply on prifly's mail card: drawn as the reporter will get it, with its
  * pictures in place, and the reader picks Save as draft (posted for staff to
- * review in ODI) or Send now (emailed to the reporter). Where the window has
- * no such card, `askReply` answers "unavailable" and the tools keep their old
- * ways.
+ * review in ODI) or Send now (emailed to the reporter). Where the card lets
+ * the reader edit the text, `askReply` gives back the text as they left it.
+ * Where the window has no such card, `askReply` answers "unavailable" and the
+ * tools keep their old ways.
  */
 
 import type { ExtensionApi } from "./prifly-api";
@@ -12,7 +13,7 @@ import { type Creds, mediaTypeOf, type ReplyPicture, ticket, ticketUrl } from ".
 const PICTURE_LINE = /^\[picture (\d+)\]$/;
 
 /** What the card needs from prifly: whether it can draw a mail, and the call that does. */
-export type MailCardApi = Pick<ExtensionApi, "features" | "chooseMail">;
+export type MailCardApi = Pick<ExtensionApi, "features" | "chooseMail" | "chooseMailEdit">;
 
 /** A reply to ask about: the ticket, the text and its pictures, and the staff notes a draft carries. */
 export type Reply = { ticket: string; text: string; pictures: ReplyPicture[]; analysis?: string };
@@ -51,11 +52,12 @@ export function replyHtml(text: string, pictures: ReplyPicture[]): string {
   return `<div style="white-space:pre-wrap">${[...parts, ...rest].join("\n")}</div>`;
 }
 
-function details(auth: Creds, reply: Reply): string {
+function details(auth: Creds, reply: Reply, editable: boolean): string {
   const lines = [
     `Ticket: ${ticketUrl(auth.base, reply.ticket)}`,
     `Pictures: ${reply.pictures.map((p) => `${p.name} (${p.caption})`).join(", ") || "none"}`,
   ];
+  if (editable) lines.push("Only the text is used; an edited subject is ignored.");
   if (reply.analysis !== undefined && reply.analysis !== "") {
     lines.push("", "Staff notes (posted with a draft only):", reply.analysis);
   }
@@ -63,22 +65,26 @@ function details(auth: Creds, reply: Reply): string {
 }
 
 /**
- * Asks the reader what becomes of the reply: "draft", "send", null when they
- * cancelled or wrote feedback instead, or "unavailable" on a prifly without
- * the mail card.
+ * Asks the reader what becomes of the reply: the choice ("draft" or "send")
+ * with the text as they left it (edited, where the card allows), null when
+ * they cancelled or wrote feedback instead, or "unavailable" on a prifly
+ * without the mail card.
  */
 export async function askReply(
   api: MailCardApi,
   auth: Creds,
   reply: Reply,
-): Promise<"draft" | "send" | null | "unavailable"> {
-  if (api.chooseMail === undefined || !api.features?.includes("choose-mail")) return "unavailable";
+): Promise<{ choice: "draft" | "send"; text: string } | null | "unavailable"> {
+  const features = api.features ?? [];
+  const edit = api.chooseMailEdit !== undefined && features.includes("choose-mail-edit");
+  if (!edit && (api.chooseMail === undefined || !features.includes("choose-mail")))
+    return "unavailable";
   const about = await ticket(auth, reply.ticket);
-  return await api.chooseMail({
+  const spec = {
     title: `Reply on ODI support ticket #${reply.ticket}`,
     summary: `Reply to ${about.reporter_name} on "${about.title}": save it as a draft for staff to review in ODI, or send it now.`,
     content: reply.text,
-    details: details(auth, reply),
+    details: details(auth, reply, edit),
     mail: {
       from: "Artemis support",
       to: about.reporter_name,
@@ -91,5 +97,13 @@ export async function askReply(
         bytes: picture.bytes,
       })),
     },
-  });
+  };
+  if (edit) {
+    const edited = await api.chooseMailEdit?.(spec);
+    return edited === null || edited === undefined
+      ? null
+      : { choice: edited.choice, text: edited.text };
+  }
+  const choice = await api.chooseMail?.(spec);
+  return choice === null || choice === undefined ? null : { choice, text: reply.text };
 }

@@ -610,6 +610,16 @@ export type ExtensionApi = {
    * "choose-mail"; absent on an older prifly.
    */
   chooseMail?: (spec: ConfirmSpec & { mail: ConfirmMail }) => Promise<"draft" | "send" | null>;
+  /**
+   * `chooseMail` with the mail's subject and plain-text body (`mail.text`)
+   * editable on the card; `[picture N]` marker lines stay as text in the
+   * field. Resolves with the choice and the subject and text as the reader
+   * left them, null on Cancel or feedback. Where `api.features` includes
+   * "choose-mail-edit"; absent on an older prifly.
+   */
+  chooseMailEdit?: (
+    spec: ConfirmSpec & { mail: ConfirmMail },
+  ) => Promise<{ choice: "draft" | "send"; subject: string; text: string } | null>;
   /** A line in the host's log, under `ext.<id>.<event>`. */
   log(event: string, fields?: Record<string, string | number | boolean | null>): void;
   /** The extension's own folder: where it keeps its config. */
