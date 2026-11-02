@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as git from "../git";
@@ -198,6 +198,22 @@ describe("the remembered checkout", () => {
     const loaded = await readState(folder);
     expect(loaded.repoDir).toBe("/odi/.git");
     expect(loaded.repoMachine).toBeNull();
+  });
+
+  test("an empty or garbled state file loads as a fresh state", async () => {
+    for (const text of ["", '{"repoDir": "/od']) {
+      const folder = mkdtempSync(join(tmpdir(), "git-there-state-"));
+      writeFileSync(join(folder, "state.json"), text);
+      const loaded = await readState(folder);
+      expect(loaded.repoDir).toBe("");
+      expect(loaded.snoozes).toEqual([]);
+    }
+  });
+
+  test("a save leaves no temp file behind", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "git-there-state-"));
+    await writeState(folder, parseState({}));
+    expect(readdirSync(folder)).toEqual(["state.json"]);
   });
 
   test("anything but a non-empty string loads as null", () => {

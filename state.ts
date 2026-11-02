@@ -5,6 +5,7 @@
  * a deploy, and the prod commit last seen).
  */
 
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { Snooze } from "./queue";
 import { parseSnooze } from "./queue";
@@ -79,9 +80,15 @@ export function parseState(raw: unknown): State {
   };
 }
 
+/**
+ * A missing, empty or garbled file reads as `{}`: a write cut short (prifly
+ * closing mid-save) left `state.json` empty once, and the extension would not
+ * start again until it was deleted by hand.
+ */
 async function readJson(path: string): Promise<unknown> {
-  const file = Bun.file(path);
-  return (await file.exists()) ? await file.json() : {};
+  return await Bun.file(path)
+    .json()
+    .catch(() => ({}));
 }
 
 export async function readConfig(folder: string): Promise<Config> {
@@ -92,6 +99,10 @@ export async function readState(folder: string): Promise<State> {
   return parseState(await readJson(join(folder, "state.json")));
 }
 
+/** Written beside it and renamed over it, so a cut-short write never leaves a half file. */
 export async function writeState(folder: string, state: State): Promise<void> {
-  await Bun.write(join(folder, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+  const path = join(folder, "state.json");
+  const temp = `${path}.${process.pid}.tmp`;
+  await Bun.write(temp, `${JSON.stringify(state, null, 2)}\n`);
+  await rename(temp, path);
 }
