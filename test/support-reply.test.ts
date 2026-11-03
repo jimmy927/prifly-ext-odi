@@ -131,11 +131,43 @@ describe("odi_support_send", () => {
       "https://odi.example/api/v2/support-ticket-attachment/",
       "https://odi.example/api/v2/support-ticket-attachment/",
     ]);
-    expect(JSON.parse(String(calls[0]?.body))).toEqual({ body: "hi" });
+    // `pictures` tells ODI to hold its email until the uploads have arrived.
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({ body: "hi", pictures: 2 });
     const first = calls[1]?.body as FormData;
     expect(first.get("message")).toBe("77");
     expect(first.get("caption")).toBe("cap 1");
     expect((calls[2]?.body as FormData | undefined)?.get("caption")).toBe("cap 2");
+  });
+
+  test("every upload carries message, name, caption and file, as ODI's web client sends them", async () => {
+    const calls = fakeFetch((call) =>
+      call.url.endsWith("/reply/")
+        ? new Response('{"id": 77}', { status: 201 })
+        : new Response("{}", { status: 201 }),
+    );
+    await sendTool?.call(
+      { ticket: "12", text: "hi", confirm: true, pictures: await pictures(3) },
+      ctx({ row: 0, amount: null }),
+    );
+    expect(JSON.parse(String(calls[0]?.body)).pictures).toBe(3);
+    const uploads = calls.slice(1).map((call) => call.body as FormData);
+    expect(uploads).toHaveLength(3);
+    uploads.forEach((form, index) => {
+      expect(Array.from(form.keys()).sort()).toEqual(["caption", "file", "message", "name"]);
+      expect(form.get("message")).toBe("77");
+      expect(form.get("name")).toBe(`p${index + 1}.png`);
+      expect(form.get("caption")).toBe(`cap ${index + 1}`);
+      expect((form.get("file") as File).name).toBe(`p${index + 1}.png`);
+    });
+  });
+
+  test("a reply without pictures says pictures: 0", async () => {
+    const calls = fakeFetch(() => new Response('{"id": 77}', { status: 201 }));
+    await sendTool?.call(
+      { ticket: "12", text: "hi", confirm: true },
+      ctx({ row: 0, amount: null }),
+    );
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({ body: "hi", pictures: 0 });
   });
 
   test("a refused picture reports that the reply itself went", async () => {
@@ -287,7 +319,7 @@ describe("the editable mail card", () => {
     const result = await sending?.call({ ticket: "71", text: "hi", confirm: true }, ctx(null));
     expect(result).toContain("sent it to the reporter");
     expect(result).toEndWith("final text was:\nbetter");
-    expect(JSON.parse(String(calls.at(-1)?.body))).toEqual({ body: "better" });
+    expect(JSON.parse(String(calls.at(-1)?.body))).toEqual({ body: "better", pictures: 0 });
 
     const [suggestion] = replyTools(
       editCard({ choice: "draft", subject: "Re", text: "hi" }).api,
@@ -333,7 +365,7 @@ describe("the editable mail card", () => {
     expect(card.specs).toHaveLength(0);
     expect(result).toContain("sent it to the reporter");
     expect(result).not.toContain("edited");
-    expect(JSON.parse(String(calls.at(-1)?.body))).toEqual({ body: "hi" });
+    expect(JSON.parse(String(calls.at(-1)?.body))).toEqual({ body: "hi", pictures: 0 });
   });
 });
 

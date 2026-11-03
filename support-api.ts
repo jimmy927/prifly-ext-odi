@@ -254,13 +254,15 @@ export async function sendReply(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      // `pictures` makes ODI hold its email until that many uploads have arrived.
+      body: JSON.stringify({ body, pictures: pictures.length }),
     },
   );
   let sent = 0;
   for (const picture of pictures) {
     const form = new FormData();
     form.append("message", String(message.id));
+    form.append("name", picture.name);
     form.append("caption", picture.caption);
     form.append("file", pictureBlob(picture), picture.name);
     const response = await call(creds, "/api/v2/support-ticket-attachment/", {
