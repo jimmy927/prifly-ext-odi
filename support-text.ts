@@ -9,6 +9,7 @@
  */
 
 import type {
+  DecorationAction,
   DecorationTone,
   LaunchBadges,
   LaunchChoice,
@@ -64,11 +65,99 @@ export function short(text: string, max: number): string {
 }
 
 /** Finished as far as the queue is concerned: drawn in the quiet colour. */
-const FINISHED = new Set(["stalled", "ended_by_reporter", "resolved"]);
+const FINISHED = new Set(["stalled", "snoozed", "ended_by_reporter", "resolved"]);
 
 export function toneOf(status: string): DecorationTone {
   if (FINISHED.has(status)) return "muted";
   return status === "new" ? "warning" : "info";
+}
+
+const STOCKHOLM = "Europe/Stockholm";
+
+type Wall = { y: number; m: number; d: number; hour: number; minute: number; weekday: string };
+
+/** The Stockholm wall clock at an instant. */
+function wallOf(at: Date): Wall {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: STOCKHOLM,
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    weekday: "short",
+    hourCycle: "h23",
+  }).formatToParts(at);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  return {
+    y: Number(get("year")),
+    m: Number(get("month")),
+    d: Number(get("day")),
+    hour: Number(get("hour")),
+    minute: Number(get("minute")),
+    weekday: get("weekday"),
+  };
+}
+
+/** Stockholm's offset from UTC at an instant, in ms (1 h in winter, 2 h in summer). */
+function offsetAt(ms: number): number {
+  const minute = Math.floor(ms / 60_000) * 60_000;
+  const wall = wallOf(new Date(minute));
+  return Date.UTC(wall.y, wall.m - 1, wall.d, wall.hour, wall.minute) - minute;
+}
+
+/** The instant the Stockholm wall clock reads `hour`:00 on that calendar day. */
+function stockholmAt(y: number, m: number, d: number, hour: number): Date {
+  const naive = Date.UTC(y, m - 1, d, hour);
+  const first = naive - offsetAt(naive);
+  return new Date(naive - offsetAt(first));
+}
+
+/** Where a snooze menu row wakes the ticket: 08:00 in Stockholm tomorrow, or on the next Monday. */
+export type SnoozeKind = "tomorrow" | "monday";
+
+export function wakeTime(kind: SnoozeKind, now: Date = new Date()): Date {
+  const today = wallOf(now);
+  const dow = new Date(Date.UTC(today.y, today.m - 1, today.d)).getUTCDay();
+  const ahead = kind === "tomorrow" ? 1 : (1 - dow + 7) % 7 || 7;
+  const day = new Date(Date.UTC(today.y, today.m - 1, today.d + ahead));
+  return stockholmAt(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), 8);
+}
+
+/** "Thu 08:00 CET": the Stockholm wall clock, always labelled CET. */
+export function wakeLabel(at: Date): string {
+  const wall = wallOf(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${wall.weekday} ${pad(wall.hour)}:${pad(wall.minute)} CET`;
+}
+
+type Sleeper = { effective_status: string; snoozed_until?: string | null };
+
+/** When a snoozed ticket wakes, as "Thu 08:00 CET"; null when it has no future wake time (not snoozed, or an older ODI sent none). */
+export function wakeText(row: Sleeper, now: Date = new Date()): string | null {
+  if (row.effective_status !== "snoozed" || !row.snoozed_until) return null;
+  const at = new Date(row.snoozed_until);
+  if (Number.isNaN(at.getTime()) || at.getTime() <= now.getTime()) return null;
+  return wakeLabel(at);
+}
+
+/** "Snoozed until Thu 08:00 CET", or the status's plain name without a wake time. */
+export function statusLabel(row: Sleeper): string {
+  const wake = wakeText(row);
+  return wake === null ? statusName(row.effective_status) : `Snoozed until ${wake}`;
+}
+
+/**
+ * "Snooze → …" while a ticket is open, "Unsnooze" while it sleeps; none on a
+ * closed ticket or one the reporter ended.
+ */
+export function snoozeActions(effective: string): DecorationAction[] {
+  if (effective === "snoozed") return [{ id: "unsnooze", label: "Unsnooze" }];
+  if (effective === "resolved" || effective === "ended_by_reporter") return [];
+  return [
+    { id: "snooze:tomorrow", label: "Snooze → Tomorrow 08:00" },
+    { id: "snooze:monday", label: "Snooze → Monday 08:00" },
+  ];
 }
 
 /** The statuses where the next move is support's. */
@@ -102,7 +191,13 @@ export function ticketFace(row: SupportSummary): LaunchChoice {
     key: ticketKey(row.id),
     title: `#${row.id} ${ticketName(row)}`,
     group: row.effective_status,
-    detail: [row.reporter_group, shortDate(row.created)].filter((part) => part !== "").join(" · "),
+    detail: [
+      wakeText(row) === null ? "" : statusLabel(row),
+      row.reporter_group,
+      shortDate(row.created),
+    ]
+      .filter((part) => part !== "")
+      .join(" · "),
     tone: toneOf(row.effective_status),
     // A purple stripe: an AI analysis is waiting on it.
     stripes: row.has_analysis ? ["purple"] : [],
@@ -311,4 +406,10 @@ function instruction(parts: PromptParts): string {
       ? " The rest are saved beside them; open one with the Read tool when you need it."
       : "";
   return `This session is for that ticket.${carried}${rest} The AI analysis, where there is one, is findings to check, not a decision. Do not reply to the reporter or change the ticket's status yourself. Start by saying briefly what you take the task to be and what you plan to do; then do it.`;
+}
+
+/** A file name that is only a file name: no folders, no surprises. */
+export function safeName(name: string): string {
+  const cleaned = name.replaceAll(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-.]+/, "");
+  return cleaned === "" ? "attachment" : cleaned.slice(0, 80);
 }

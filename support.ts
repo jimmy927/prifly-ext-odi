@@ -42,16 +42,22 @@ import {
   STATUSES,
   type SupportSummary,
   setStatus,
+  snooze,
   statusName,
   ticket,
   ticketUrl,
+  unsnooze,
 } from "./support-api";
 import {
   handoffOf,
   isTicketKey,
   launcherFlag,
   matches,
+  type SnoozeKind,
+  safeName,
   short,
+  snoozeActions,
+  statusLabel,
   ticketFace,
   ticketItem,
   ticketKey,
@@ -59,6 +65,8 @@ import {
   ticketOf,
   ticketPrompt,
   toneOf,
+  wakeLabel,
+  wakeTime,
 } from "./support-text";
 
 /** The manifest's `launch` id. */
@@ -230,7 +238,7 @@ function chip(at: Support, row: SupportSummary): Decoration {
     key: ticketKey(row.id),
     // An older prifly without it draws its "dot" fallback.
     icon: "artemis",
-    label: `${statusName(row.effective_status)}: #${row.id} ${short(ticketName(row), 40)}`,
+    label: `${statusLabel(row)}: #${row.id} ${short(ticketName(row), 40)}`,
     tone: toneOf(row.effective_status),
     details: [
       `#${row.id} ${ticketName(row)}`,
@@ -238,7 +246,7 @@ function chip(at: Support, row: SupportSummary): Decoration {
       `${count(row.message_count, "message")} · ${count(row.picture_count, "picture")}${row.has_analysis ? " · AI analysis" : ""}`,
     ].filter((line) => line !== ""),
     url: ticketUrl(at.base, row.id),
-    actions: statusActions(row.status),
+    actions: [...statusActions(row.status), ...snoozeActions(row.effective_status)],
     launcher: LAUNCHER,
   };
 }
@@ -291,7 +299,10 @@ function setupRow(title: string, detail: string): LaunchChoice {
 
 /** A ticket that already has a session: tinted, and picking it asks first. */
 function started(face: LaunchChoice, sessions: ExtensionSession[]): LaunchChoice {
-  const menu = { ...face, actions: [...statusActions(face.group ?? ""), LINK_ACTION] };
+  const menu = {
+    ...face,
+    actions: [...statusActions(face.group ?? ""), ...snoozeActions(face.group ?? ""), LINK_ACTION],
+  };
   if (sessions.length === 0) return menu;
   const names = sessions.map((session) => `“${short(session.title, 50)}”`).join(", ");
   return {
@@ -455,6 +466,22 @@ export async function supportAction(
   }
   if (actionId.startsWith(UNLINK_PREFIX))
     return await unlink(at, id, actionId.slice(UNLINK_PREFIX.length));
+  if (actionId === "unsnooze") {
+    await unsnooze(await creds(at), id);
+    at.api.log("support_unsnooze", { ticket: id });
+    await reloadSupport(at);
+    at.redraw();
+    return `#${id} is awake again.`;
+  }
+  if (actionId === "snooze:tomorrow" || actionId === "snooze:monday") {
+    const kind: SnoozeKind = actionId === "snooze:monday" ? "monday" : "tomorrow";
+    const until = wakeTime(kind);
+    await snooze(await creds(at), id, until.toISOString());
+    at.api.log("support_snooze", { ticket: id, until: until.toISOString() });
+    await reloadSupport(at);
+    at.redraw();
+    return `#${id} snoozed until ${wakeLabel(until)}.`;
+  }
   if (!actionId.startsWith("status:")) throw new Error(`Nothing to do for ${actionId}`);
   const status = actionId.slice("status:".length);
   await setStatus(await creds(at), id, status);
@@ -511,10 +538,4 @@ export async function pruneLinks(at: Support): Promise<void> {
 export function checkoutOf(repoDir: string): string {
   if (repoDir === "") return "";
   return repoDir.endsWith("/.git") ? dirname(repoDir) : repoDir;
-}
-
-/** A file name that is only a file name: no folders, no surprises. */
-function safeName(name: string): string {
-  const cleaned = name.replaceAll(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-.]+/, "");
-  return cleaned === "" ? "attachment" : cleaned.slice(0, 80);
 }

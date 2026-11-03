@@ -66,6 +66,11 @@ export type SupportSummary = {
   message_count: number;
   picture_count: number;
   has_analysis: boolean;
+  /**
+   * When a snoozed ticket wakes, ISO; null when it is not snoozed. Absent from
+   * an ODI that has no snooze yet.
+   */
+  snoozed_until?: string | null;
 };
 
 /** One ticket whole, as staff see it. */
@@ -87,6 +92,7 @@ export const STATUSES: { id: string; name: string }[] = [
   { id: "waiting_on_support", name: "Waiting for support" },
   { id: "waiting_on_user", name: "Waiting for customer" },
   { id: "stalled", name: "Stalled" },
+  { id: "snoozed", name: "Snoozed" },
   { id: "ended_by_reporter", name: "Ended by reporter" },
   { id: "resolved", name: "Closed" },
 ];
@@ -191,6 +197,40 @@ export async function setStatus(creds: Creds, id: string, status: string): Promi
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status }),
   });
+}
+
+/** Artemis Web answered 404 or 405 to a snooze: it is an ODI from before snooze. */
+export class SnoozeUnsupported extends Error {
+  constructor() {
+    super("This Artemis Web version has no snooze yet.");
+  }
+}
+
+async function snoozeCall(creds: Creds, id: string, init: RequestInit): Promise<void> {
+  const response = await call(
+    creds,
+    `/api/v2/support-tickets/${encodeURIComponent(id)}/snooze/`,
+    init,
+  );
+  if (response.status === 404 || response.status === 405) throw new SnoozeUnsupported();
+  if (response.status === 400) {
+    const detail = (await response.text().catch(() => "")).trim();
+    throw new Error(`Artemis Web refused the snooze${detail === "" ? "." : `: ${detail}`}`);
+  }
+  if (!response.ok) throw new Error(`ODI answered ${response.status} to the snooze of #${id}`);
+}
+
+/** Snoozes the ticket until `until` (an ISO datetime in the future). */
+export function snooze(creds: Creds, id: string, until: string): Promise<void> {
+  return snoozeCall(creds, id, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ until }),
+  });
+}
+
+export function unsnooze(creds: Creds, id: string): Promise<void> {
+  return snoozeCall(creds, id, { method: "DELETE" });
 }
 
 /** A picture for a reply: its bytes, a file name and the caption shown with it. */
