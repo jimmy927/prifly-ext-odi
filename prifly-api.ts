@@ -106,6 +106,19 @@ export type Decoration = {
   gitRow?: boolean | undefined;
 };
 
+/** What `api.askSnooze` asks: `until` left out, the card's default (3 days); the reader may change it. */
+export type AskSnoozeSpec = { label: string; wake?: string; until?: number };
+
+/**
+ * The reader's answer. Not ok: `reason` is "cancelled" for a plain no, "gone"
+ * when the session or extension went away, "replaced" when a later ask for the
+ * same session took the card's place, "refused" for a spec that cannot be
+ * asked, else the note the reader wrote on the card instead of a yes.
+ */
+export type AskSnoozeAnswer =
+  | { ok: true; until: number; edited: boolean }
+  | { ok: false; reason: string };
+
 /**
  * What the extension says about one of its Snooze entries (manifest `snooze`)
  * on one session: `enabled` false greys it out; `detail` is the muted text on
@@ -594,6 +607,13 @@ export type ExtensionApi = {
    */
   snooze(sessionId: string, snooze: { until: number | null; label?: string } | null): void;
   /**
+   * Show the reader prifly's snooze card; resolves when they answer, maybe
+   * hours on. Where `api.features` includes "ask-snooze"; absent on an older
+   * prifly. With it, `snooze` is refused outside a handler for the reader's
+   * clicks: a request from a session or a timer must come through here.
+   */
+  askSnooze?: (sessionId: string, spec: AskSnoozeSpec) => Promise<AskSnoozeAnswer>;
+  /**
    * Ask the reader for a text in a dialog. Resolves with the text they
    * confirmed, or null when they cancelled. With `checkbox`, a labelled box
    * sits between the hint and the buttons and it resolves with
@@ -662,54 +682,4 @@ export type ExtensionApi = {
    * so asking often costs nothing and shows a new reading at most every poll.
    */
   accounts(): AccountInfo[];
-};
-
-export type ExtensionModule = {
-  activate: (api: ExtensionApi) => (() => void) | undefined | Promise<(() => void) | undefined>;
-  /**
-   * What the launcher `launchId` offers now, narrowed by what the reader has
-   * typed. Called on every keystroke's worth of typing, so answer from what is
-   * already in hand rather than asking the network each time.
-   */
-  choices?: (
-    launchId: string,
-    query: string,
-  ) => LaunchChoice[] | LaunchBoard | Promise<LaunchChoice[] | LaunchBoard>;
-  /** One item, written out: its text, its conversation, its pictures. */
-  open?: (launchId: string, key: string) => LaunchItem | Promise<LaunchItem>;
-  /** An item dragged into another column, by that column's `id`. */
-  move?: (launchId: string, key: string, column: string) => void | Promise<void>;
-  /**
-   * The chosen one, as a session would start from it, with what was typed into
-   * its row. `again` is true when the reader asked for it from a session that
-   * was already started from this item — another one, on purpose.
-   */
-  launch?: (
-    launchId: string,
-    key: string,
-    input: string,
-    how: { again: boolean },
-  ) => Launch | Promise<Launch>;
-  /**
-   * The session that launch became, once it is running — where a card learns
-   * which session is its. Only for a launch the reader went through with.
-   */
-  launched?: (launchId: string, key: string, sessionId: string) => void | Promise<void>;
-  /** The reader chose the Snooze entry `entryId` on that session; only called while its option is enabled. */
-  snooze?: (entryId: string, sessionId: string) => void | Promise<void>;
-  /**
-   * An item from a chip's or a board card's menu, by its `key`; what it
-   * returns is said to the reader. `picked` is the session the reader chose,
-   * for an action with `pick: "session"`.
-   */
-  action?: (
-    key: string,
-    actionId: string,
-    picked?: ActionPicked,
-  ) => string | undefined | Promise<string | undefined>;
-  /**
-   * What one of its windows asks for: `panelId` names the manifest's panel.
-   * Answered as JSON; a throw becomes a 500 whose body is `{ error }`.
-   */
-  panel?: (panelId: string, request: PanelRequest) => unknown;
 };

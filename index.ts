@@ -14,6 +14,7 @@
 
 import { watch } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import { queueAll } from "./ask-snooze";
 import {
   CUSTOM,
   cetDateTime,
@@ -148,7 +149,8 @@ async function tick(at: World): Promise<void> {
   at.running = true;
   at.again = false;
   try {
-    for (const request of await drain(at.api.folder)) queue(at, request);
+    // Not awaited: a snooze card can stay up for hours, and its answer is handled when it comes.
+    void queueAll(at, await drain(at.api.folder));
     await refreshSupport(at);
     const { snapshot, prod, repoDir, repoMachine } = await poll(
       at.config,
@@ -190,18 +192,6 @@ async function refreshSupport(at: World): Promise<void> {
     });
   }
   show(at);
-}
-
-/** A snooze, taken from the chip or from the tool: the session sleeps until its commit is live, and its delay after. */
-function queue(at: World, request: Snooze): void {
-  at.state.snoozes = [
-    ...at.state.snoozes.filter((entry) => entry.sessionId !== request.sessionId),
-    request,
-  ];
-  at.api.snooze(request.sessionId, {
-    until: null,
-    label: snoozeLabel(request.sha, request.delayMs),
-  });
 }
 
 /**
@@ -443,7 +433,12 @@ async function snoozeUntilDeployed(
   );
   if (message === null) return undefined;
   const snoozable = row.state === "waiting";
-  if (snoozable) queue(at, { sessionId: row.id, sha: row.sha, message, delayMs });
+  if (snoozable) {
+    // The reader's own click: no card, the host allows `snooze` here.
+    const request = { sessionId: row.id, sha: row.sha, message, delayMs };
+    at.state.snoozes = [...at.state.snoozes.filter((entry) => entry.sessionId !== row.id), request];
+    at.api.snooze(row.id, { until: null, label: snoozeLabel(row.sha, delayMs) });
+  }
   await writeState(at.api.folder, at.state);
   show(at);
   if (snoozable) return `Snoozed ${snoozeLabel(row.sha, delayMs).replace("Until", "until")}.`;
