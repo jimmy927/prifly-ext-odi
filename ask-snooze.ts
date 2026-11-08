@@ -54,8 +54,11 @@ async function queue(at: At, request: Snooze): Promise<void> {
   }
   const current = at.state.snoozes.includes(request);
   if (answer.ok) {
-    // Woken or dropped while the card was up: the session must not sleep on with nothing to wake it.
-    if (!current) api.snooze(request.sessionId, null);
+    // Woken or dropped while the card was up, with no entry left for the session: it must not
+    // sleep on with nothing to wake it. A newer entry (the reader's chip) keeps its own snooze.
+    if (!at.state.snoozes.some((entry) => entry.sessionId === request.sessionId)) {
+      api.snooze(request.sessionId, null);
+    }
     return;
   }
   // A later ask took the card's place, or the session is gone: nothing to say.

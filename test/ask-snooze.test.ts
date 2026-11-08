@@ -99,7 +99,7 @@ describe("a queued snooze request", () => {
     }
   });
 
-  test("a later request for the session keeps its entry when the first card is replaced", async () => {
+  test("a no on a card a newer request replaced leaves the newer entry and says nothing", async () => {
     let first: (answer: AskSnoozeAnswer) => void = () => {};
     let calls = 0;
     const { at, prompted } = await world(() => {
@@ -107,13 +107,37 @@ describe("a queued snooze request", () => {
       if (calls === 1) return new Promise<AskSnoozeAnswer>((resolve) => (first = resolve));
       return new Promise<AskSnoozeAnswer>(() => {});
     });
-    void queueAll(at, [request("s1")]);
+    const firstDone = queueAll(at, [request("s1")]);
     void queueAll(at, [{ ...request("s1"), message: "second" }]);
     first({ ok: false, reason: "cancelled" });
-    await Promise.resolve();
-    await Promise.resolve();
+    await firstDone;
     expect(at.state.snoozes.map((entry) => entry.message)).toEqual(["second"]);
     expect(prompted).toHaveLength(0);
+  });
+
+  test("a late yes does not clear the snooze a newer entry set", async () => {
+    let first: (answer: AskSnoozeAnswer) => void = () => {};
+    const { at, snoozed } = await world(
+      () => new Promise<AskSnoozeAnswer>((resolve) => (first = resolve)),
+    );
+    const done = queueAll(at, [request("s1")]);
+    at.state.snoozes = [{ ...request("s1"), message: "from the chip" }];
+    first({ ok: true, until: Date.now() + 1000, edited: false });
+    await done;
+    expect(snoozed).toHaveLength(0);
+    expect(at.state.snoozes).toHaveLength(1);
+  });
+
+  test("a late yes clears the snooze when no entry is left for the session", async () => {
+    let first: (answer: AskSnoozeAnswer) => void = () => {};
+    const { at, snoozed } = await world(
+      () => new Promise<AskSnoozeAnswer>((resolve) => (first = resolve)),
+    );
+    const done = queueAll(at, [request("s1")]);
+    at.state.snoozes = [];
+    first({ ok: true, until: Date.now() + 1000, edited: false });
+    await done;
+    expect(snoozed).toEqual([["s1", null]]);
   });
 
   test("a request whose ask throws does not lose the others", async () => {
