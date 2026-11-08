@@ -82,6 +82,12 @@ describe("odi_releasenote_confirm previews", () => {
     expect(spec?.previews?.[3]?.html).toBe("<p>v1 email.sv</p>");
     expect(spec?.contentLabel).toBe("Edit text");
     expect(calls).toHaveLength(1);
+    const [flag, alias, name, dir] = calls[0] ?? [];
+    expect(flag).toBe("-c");
+    expect(alias).toStartWith("alias.odi-shell=!f() {");
+    expect(alias).toContain('bin/release-note-preview "$1" "$out"');
+    expect(name).toBe("odi-shell");
+    expect(dir).toContain("2026-11-08-vote-count-");
     expect(answer).toContain("The reader approved the release note");
     expect(answer).not.toContain("Previews unavailable");
   });
@@ -153,6 +159,10 @@ describe("odi_releasenote_confirm previews", () => {
   test("a WSL share path runs on that distro's machine with its own path", () => {
     expect(locate("\\\\wsl.localhost\\Ubuntu-20.04\\home\\j\\odi\\releasenotes\\x", null)).toEqual({
       dir: "/home/j/odi/releasenotes/x",
+      machine: "wsl-ubuntu-20.04",
+    });
+    expect(locate("\\\\wsl.localhost\\Ubuntu-20.04\\home\\j\\x", "wsl-ubuntu-20.04")).toEqual({
+      dir: "/home/j/x",
       machine: "wsl-ubuntu-20.04",
     });
     expect(locate("/home/j/odi", "wsl-u")).toEqual({ dir: "/home/j/odi", machine: "wsl-u" });

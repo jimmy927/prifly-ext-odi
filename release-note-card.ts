@@ -87,7 +87,13 @@ const SUMMARY =
 const EDITED_SUMMARY = "You edited the note — check how it looks now.";
 
 /** What the card shows besides the files: the rendered pages, or why there are none. */
-export type View = { summary?: string; previews?: Preview[]; unavailable?: string };
+export type View = {
+  summary?: string;
+  previews?: Preview[];
+  unavailable?: string;
+  /** The content tab's label; "Edit text" unless the box cannot be edited. */
+  contentLabel?: string;
+};
 
 /** The card for a drafted note: its box holds the three files. */
 export function noteSpec(
@@ -106,7 +112,9 @@ export function noteSpec(
   ];
   if (view.unavailable !== undefined) details.push(`Previews unavailable: ${view.unavailable}`);
   const shown =
-    view.previews === undefined ? {} : { previews: view.previews, contentLabel: "Edit text" };
+    view.previews === undefined
+      ? {}
+      : { previews: view.previews, contentLabel: view.contentLabel ?? "Edit text" };
   return {
     title: `Release note: ${basename(folder)}`,
     summary: view.summary ?? SUMMARY,
@@ -203,7 +211,7 @@ async function confirmNote(
   const original = await readNote(folder);
   if (!edit) {
     // No editable box: nothing can have changed, so the files are left byte for byte.
-    const view = await viewOf(api, folder, machine, SUMMARY);
+    const view = { ...(await viewOf(api, folder, machine, SUMMARY)), contentLabel: "Text" };
     const approved = (await api.confirm?.(noteSpec(folder, original, view))) === true;
     return answerOf(original, original, view, approved);
   }

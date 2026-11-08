@@ -34,7 +34,7 @@ export function locate(
   machine: string | null,
 ): { dir: string; machine: string | null } {
   const share = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)(.*)$/i.exec(folder);
-  if (share === null || machine !== null) return { dir: folder, machine };
+  if (share === null) return { dir: folder, machine };
   const distro = share[1] ?? "";
   return {
     dir: (share[2] ?? "").replaceAll("\\", "/") || "/",
@@ -59,7 +59,7 @@ export function parsePages(out: string): Preview[] | null {
 }
 
 function why(code: number, err: string): string {
-  if (code === 127 || /no such file|not found/i.test(err))
+  if (code === 127 || /bin\/release-note-preview: (no such file|not found)/i.test(err))
     return "bin/release-note-preview is not in that ODI checkout (odi-189 is not on its branch yet)";
   return (
     err
