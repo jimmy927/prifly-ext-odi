@@ -93,6 +93,8 @@ describe("nudgeReleaseNotes", () => {
     expect(w.prompts[0]?.to).toBe("s1");
     expect(w.prompts[0]?.text).toContain("aaaaaaa subject a");
     expect(w.prompts[0]?.text).toContain(".claude/skills/releasenotes/SKILL.md");
+    expect(w.prompts[0]?.text).toContain("odi_releasenote_confirm");
+    expect(w.prompts[0]?.text).toContain("only after the reader approved");
     expect(w.prompts[0]?.text).toContain("no release note needed");
     expect(w.at.state.releaseNotes.asked).toEqual([A]);
   });

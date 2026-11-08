@@ -50,7 +50,7 @@ import { addProdDataChips } from "./prod-data";
 import { drain, queueDir, type Snooze } from "./queue";
 import { rabbitTool } from "./rabbit";
 import { watchCheckout } from "./ref-watch";
-import { nudgeReleaseNotes } from "./release-note";
+import { nudgeReleaseNotes, releaseNoteTools } from "./release-note";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
@@ -115,6 +115,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
   const watcher = watch(queueDir(api.folder), () => void tick(current));
   api.tools?.register([
     ...replyTools(api, () => supportCreds(current.support)),
+    ...releaseNoteTools(api),
     rabbitTool(async (name) => (await api.vault?.read(name)) ?? null),
   ]);
   // The Prod data chip follows an app starting or stopping at once, not at the next poll.

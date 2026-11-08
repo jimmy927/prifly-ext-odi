@@ -620,6 +620,20 @@ export type ExtensionApi = {
   chooseMailEdit?: (
     spec: ConfirmSpec & { mail: ConfirmMail },
   ) => Promise<{ choice: "draft" | "send"; subject: string; text: string } | null>;
+  /**
+   * Ask the reader before a write: a card over the session whose tool call is
+   * running with Confirm and Cancel; true only on Confirm. Where
+   * `api.features` includes "confirm"; absent on an older prifly.
+   */
+  confirm?: (spec: ConfirmSpec) => Promise<boolean>;
+  /**
+   * `confirm` with the text the reader may change: `content` (required) is
+   * drawn as an editable box. Resolves with the text as the reader left it on
+   * Confirm, null on Cancel or feedback (the host then answers the call with
+   * the reader's note). Where `api.features` includes "confirm-edit"; absent
+   * on an older prifly.
+   */
+  confirmEdit?: (spec: ConfirmSpec & { content: string }) => Promise<string | null>;
   /** A line in the host's log, under `ext.<id>.<event>`. */
   log(event: string, fields?: Record<string, string | number | boolean | null>): void;
   /** The extension's own folder: where it keeps its config. */

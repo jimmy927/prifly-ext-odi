@@ -10,6 +10,8 @@ import type { ExtensionApi } from "./prifly-api";
 import { needsReleaseNote } from "./release-note-rules";
 import type { State } from "./state";
 
+export { releaseNoteTools } from "./release-note-card";
+
 /** How many asked shas are kept. */
 const KEEP = 500;
 
@@ -22,7 +24,8 @@ export function releaseNoteNotice(commits: Commit[]): string {
     "Your work landed on origin/master of the ODI repo:",
     lines,
     "It touches code a customer of Artemis may see, and no release note came with it.",
-    "If a customer of Artemis can see the change, write its release note following .claude/skills/releasenotes/SKILL.md as a writer drop and land it, so it ships with the next deploy.",
+    "If a customer of Artemis can see the change, have your writer draft its release note folder following .claude/skills/releasenotes/SKILL.md, then call odi_releasenote_confirm with that folder BEFORE landing anything.",
+    "The reader sees the note on a card and confirms it, edits it, or writes feedback: on feedback revise the note and call odi_releasenote_confirm again. Land the drop only after the reader approved, committing the files exactly as approved, so it ships with the next deploy.",
     'If no customer can see it, reply "no release note needed" and do nothing else.',
   ].join("\n");
 }
