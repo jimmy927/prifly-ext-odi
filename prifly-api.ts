@@ -428,6 +428,14 @@ export type ConfirmSpec = {
   content?: string;
   /** The technical part, folded under "Details". */
   details: string;
+  /**
+   * Tabs of self-contained HTML drawn sandboxed beside the content, e.g. how
+   * the thing will look to its readers. Where `api.features` includes
+   * "confirm-previews"; an older prifly ignores them.
+   */
+  previews?: { label: string; html: string }[];
+  /** The label of the content (edit) tab; "Text" when left out. Where "confirm-previews". */
+  contentLabel?: string;
 };
 
 /** A mail drawn as the recipient will see it. */

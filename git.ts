@@ -70,6 +70,34 @@ async function run(cwd: string, args: string[], machine: Machine): Promise<Ran> 
   }
 }
 
+/**
+ * Run a shell script at the top of the checkout holding `cwd` (a git alias
+ * runs there), through the same runner as git, so it works on a WSL machine
+ * too. `args` are its $1, $2 ... A script that outlasts `timeoutMs` gives code
+ * 124 (it is not killed on a machine reached through the host).
+ */
+export async function shell(
+  cwd: string,
+  script: string,
+  args: string[],
+  machine: Machine,
+  timeoutMs = 60_000,
+): Promise<Ran> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Ran>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ code: 124, out: "", err: `timed out after ${timeoutMs / 1000} s` }),
+      timeoutMs,
+    );
+  });
+  const alias = `alias.odi-shell=!f() { ${script}\n}; f`;
+  try {
+    return await Promise.race([run(cwd, ["-c", alias, "odi-shell", ...args], machine), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function ok(cwd: string, args: string[], machine: Machine): Promise<string> {
   const { code, out, err } = await run(cwd, args, machine);
   if (code !== 0) throw new Error(`git ${args.join(" ")} failed (${code}): ${err}`);

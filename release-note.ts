@@ -23,7 +23,8 @@ export function releaseNoteNotice(commits: Commit[]): string {
     lines,
     "It touches code a customer of Artemis may see, and no release note came with it.",
     "If a customer of Artemis can see the change, have your writer draft its release note folder following .claude/skills/releasenotes/SKILL.md, then call odi_releasenote_confirm with that folder BEFORE landing anything.",
-    "The reader sees the note on a card and confirms it, edits it, or writes feedback: on feedback revise the note and call odi_releasenote_confirm again. Land the drop only after the reader approved, committing the files exactly as approved, so it ships with the next deploy.",
+    "The developer approves the note on the card, shown as customers will see it, and confirms it, edits it, or writes feedback: on feedback revise the note and call odi_releasenote_confirm again. Land the drop only after the reader approved, committing the files exactly as approved, so it ships with the next deploy.",
+    "After it is deployed, product management or sales edit and approve it in the release notes staff review in Artemis before customers see it; you need to do nothing for that step.",
     'If no customer can see it, reply "no release note needed" and do nothing else.',
   ].join("\n");
 }

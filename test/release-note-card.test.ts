@@ -72,7 +72,9 @@ describe("odi_releasenote_confirm", () => {
     await run(fake.api, folder);
     const spec = fake.specs[0] as ConfirmSpec & { content: string };
     expect(spec.title).toContain("Release note: 2026-11-08-vote-count-on-role-card-");
-    expect(spec.summary).toContain("ships with the next ODI deploy");
+    expect(spec.summary).toBe(
+      "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.",
+    );
     expect(spec.content).toContain("=== en.md ===\n# Votes on the role card");
     expect(spec.content).toContain("=== sv.md ===\n# Röster");
     expect(spec.content).toContain("=== release.json ===\n{");

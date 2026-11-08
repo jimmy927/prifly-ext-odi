@@ -9,8 +9,10 @@
 
 import { basename, join, resolve } from "node:path";
 import type { ConfirmSpec, ExtensionApi, ExtensionTool } from "./prifly-api";
+import { type Preview, renderPreviews } from "./release-note-preview";
 
-export type NoteCardApi = Pick<ExtensionApi, "features" | "confirm" | "confirmEdit">;
+export type NoteCardApi = Pick<ExtensionApi, "features" | "confirm" | "confirmEdit"> &
+  Partial<Pick<ExtensionApi, "sessions">>;
 
 const FILES = ["en.md", "sv.md", "release.json"] as const;
 type FileName = (typeof FILES)[number];
@@ -80,29 +82,118 @@ async function readNote(folder: string): Promise<NoteFiles> {
   return files;
 }
 
+const SUMMARY =
+  "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.";
+const EDITED_SUMMARY = "You edited the note — check how it looks now.";
+
+/** What the card shows besides the files: the rendered pages, or why there are none. */
+export type View = { summary?: string; previews?: Preview[]; unavailable?: string };
+
 /** The card for a drafted note: its box holds the three files. */
-export function noteSpec(folder: string, files: NoteFiles): ConfirmSpec & { content: string } {
+export function noteSpec(
+  folder: string,
+  files: NoteFiles,
+  view: View = {},
+): ConfirmSpec & { content: string } {
   const json = checkJson(files["release.json"]);
   const picture =
     typeof json["picture"] === "string" && json["picture"] !== "" ? json["picture"] : "none";
+  const details = [
+    `Folder: ${folder}`,
+    `Audience: ${String(json["audience"])}`,
+    `Level: ${String(json["level"])}`,
+    `Picture: ${picture}`,
+  ];
+  if (view.unavailable !== undefined) details.push(`Previews unavailable: ${view.unavailable}`);
+  const shown =
+    view.previews === undefined ? {} : { previews: view.previews, contentLabel: "Edit text" };
   return {
     title: `Release note: ${basename(folder)}`,
-    summary:
-      "Approve this release note; it ships with the next ODI deploy once landed, and staff approve it in Artemis",
+    summary: view.summary ?? SUMMARY,
     content: noteBox(files),
-    details: [
-      `Folder: ${folder}`,
-      `Audience: ${String(json["audience"])}`,
-      `Level: ${String(json["level"])}`,
-      `Picture: ${picture}`,
-    ].join("\n"),
+    details: details.join("\n"),
+    ...shown,
   };
+}
+
+/** Render the note for the card, or say why not; never fails. */
+async function viewOf(
+  api: NoteCardApi,
+  folder: string,
+  machine: string | null,
+  summary: string,
+): Promise<View> {
+  if (!(api.features ?? []).includes("confirm-previews"))
+    return {
+      summary,
+      unavailable: "this prifly window cannot draw previews (no confirm-previews)",
+    };
+  const rendered = await renderPreviews(folder, machine);
+  return "previews" in rendered
+    ? { summary, previews: rendered.previews }
+    : { summary, unavailable: rendered.unavailable };
 }
 
 const changed = (a: NoteFiles, b: NoteFiles): FileName[] =>
   FILES.filter((name) => a[name] !== b[name]);
 
-async function confirmNote(api: NoteCardApi, folder: string): Promise<string> {
+const declinedAnswer =
+  "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Land nothing.";
+
+/** The answer to the session, with what the reader changed and a missing preview stated. */
+function answerOf(original: NoteFiles, current: NoteFiles, view: View, approved: boolean): string {
+  const edited = changed(original, current);
+  const lines = [approved ? "The reader approved the release note." : declinedAnswer];
+  if (edited.length > 0) {
+    const now = edited.map((name) => `--- ${name} ---\n${current[name]}`).join("\n");
+    lines.push(
+      `The reader edited it ${approved ? "first" : "and the edit was written to the folder"} (${edited.join(", ")}); the files now read:\n${now}`,
+    );
+  }
+  if (approved)
+    lines.push(edited.length > 0 ? "Commit exactly these files." : "Commit the files as they are.");
+  if (view.unavailable !== undefined)
+    lines.push(
+      `Previews unavailable: ${view.unavailable}. The reader saw only the text, not how customers will see the note; tell them.`,
+    );
+  return lines.join("\n");
+}
+
+/** Show the editable card until the reader confirms without a further change; null: feedback or cancel. */
+async function editLoop(
+  api: NoteCardApi,
+  folder: string,
+  machine: string | null,
+  original: NoteFiles,
+): Promise<{ current: NoteFiles; view: View; approved: boolean }> {
+  let current = original;
+  let view = await viewOf(api, folder, machine, SUMMARY);
+  const previewed = view.previews !== undefined;
+  for (;;) {
+    const spec = noteSpec(folder, current, view);
+    const answer = await api.confirmEdit?.(spec);
+    if (answer === null || answer === undefined) return { current, view, approved: false };
+    const result = parseBox(answer);
+    checkJson(result["release.json"]);
+    // Compare against what the box showed, so trailing newlines alone are not an edit.
+    const edited = changed(parseBox(spec.content), result);
+    if (edited.length === 0) return { current, view, approved: true };
+    current = { ...current };
+    for (const name of edited) {
+      await Bun.write(join(folder, name), result[name]);
+      current[name] = result[name];
+    }
+    // Without previews there is nothing to look at again: the edit is the approval.
+    if (!previewed) return { current, view, approved: true };
+    view = await viewOf(api, folder, machine, EDITED_SUMMARY);
+  }
+}
+
+async function confirmNote(
+  api: NoteCardApi,
+  folder: string,
+  machine: string | null,
+): Promise<string> {
   const features = api.features ?? [];
   const edit = api.confirmEdit !== undefined && features.includes("confirm-edit");
   if (!edit && (api.confirm === undefined || !features.includes("confirm")))
@@ -110,27 +201,14 @@ async function confirmNote(api: NoteCardApi, folder: string): Promise<string> {
       "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may land unconfirmed.",
     );
   const original = await readNote(folder);
-  const spec = noteSpec(folder, original);
-  const approved = "The reader approved the release note. Commit the files as they are.";
-  const declined =
-    "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Land nothing.";
   if (!edit) {
     // No editable box: nothing can have changed, so the files are left byte for byte.
-    return (await api.confirm?.(spec)) === true ? approved : declined;
+    const view = await viewOf(api, folder, machine, SUMMARY);
+    const approved = (await api.confirm?.(noteSpec(folder, original, view))) === true;
+    return answerOf(original, original, view, approved);
   }
-  const answer = await api.confirmEdit?.(spec);
-  if (answer === null || answer === undefined) return declined;
-  const result = parseBox(answer);
-  checkJson(result["release.json"]);
-  const edited = changed(
-    // Compare against what the box showed, so trailing newlines alone are not an edit.
-    parseBox(spec.content),
-    result,
-  );
-  if (edited.length === 0) return approved;
-  for (const name of edited) await Bun.write(join(folder, name), result[name]);
-  const now = edited.map((name) => `--- ${name} ---\n${result[name]}`).join("\n");
-  return `The reader approved the release note.\nThe reader edited it first (${edited.join(", ")}); the files now read:\n${now}\nCommit exactly these files.`;
+  const done = await editLoop(api, folder, machine, original);
+  return answerOf(original, done.current, done.view, done.approved);
 }
 
 /** The tool; the session drafts the folder first and calls it before landing. */
@@ -139,7 +217,7 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE landing it. The reader sees en.md, sv.md and release.json in an editable box and either confirms (possibly after editing; the edit is written into the folder) or writes feedback, which comes back as the answer: revise and call again. Land the note only after the answer says the reader approved it.",
+        "Show a drafted ODI release note to the reader for approval BEFORE landing it. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish) when this prifly and the ODI checkout can draw it, and en.md, sv.md and release.json in an editable box; they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. The answer says if previews were unavailable and why: tell the reader. Land the note only after the answer says the reader approved it.",
       inputSchema: {
         type: "object",
         properties: {
@@ -151,11 +229,12 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
         },
         required: ["folder"],
       },
-      async call(args) {
+      async call(args, ctx) {
         const folder = args["folder"];
         if (typeof folder !== "string" || folder === "")
           throw new Error("folder is the absolute path of the releasenotes/<date>-<slug>/ folder.");
-        return confirmNote(api, resolve(folder));
+        const machine = api.sessions?.().find((one) => one.id === ctx.session)?.machine ?? null;
+        return confirmNote(api, resolve(folder), machine);
       },
     },
   ];
