@@ -111,25 +111,23 @@ async function confirmNote(api: NoteCardApi, folder: string): Promise<string> {
     );
   const original = await readNote(folder);
   const spec = noteSpec(folder, original);
-  let result: NoteFiles = original;
-  if (edit) {
-    const answer = await api.confirmEdit?.(spec);
-    if (answer === null || answer === undefined)
-      return "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Land nothing.";
-    result = parseBox(answer);
-    checkJson(result["release.json"]);
-  } else {
-    const ok = await api.confirm?.(spec);
-    if (ok !== true)
-      return "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Land nothing.";
+  const approved = "The reader approved the release note. Commit the files as they are.";
+  const declined =
+    "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Land nothing.";
+  if (!edit) {
+    // No editable box: nothing can have changed, so the files are left byte for byte.
+    return (await api.confirm?.(spec)) === true ? approved : declined;
   }
+  const answer = await api.confirmEdit?.(spec);
+  if (answer === null || answer === undefined) return declined;
+  const result = parseBox(answer);
+  checkJson(result["release.json"]);
   const edited = changed(
     // Compare against what the box showed, so trailing newlines alone are not an edit.
     parseBox(spec.content),
     result,
   );
-  if (edited.length === 0)
-    return "The reader approved the release note. Commit the files as they are.";
+  if (edited.length === 0) return approved;
   for (const name of edited) await Bun.write(join(folder, name), result[name]);
   const now = edited.map((name) => `--- ${name} ---\n${result[name]}`).join("\n");
   return `The reader approved the release note.\nThe reader edited it first (${edited.join(", ")}); the files now read:\n${now}\nCommit exactly these files.`;

@@ -48,9 +48,8 @@ import type {
 } from "./prifly-api";
 import { addProdDataChips } from "./prod-data";
 import { drain, queueDir, type Snooze } from "./queue";
-import { rabbitTool } from "./rabbit";
 import { watchCheckout } from "./ref-watch";
-import { nudgeReleaseNotes, releaseNoteTools } from "./release-note";
+import { nudgeReleaseNotes } from "./release-note";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
@@ -70,7 +69,7 @@ import {
   supportMove,
   supportOpen,
 } from "./support";
-import { replyTools } from "./support-reply";
+import { odiTools } from "./tools";
 import { wakeMessage } from "./wake-message";
 
 type World = {
@@ -113,11 +112,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
   await mkdir(queueDir(api.folder), { recursive: true });
   // A request from `odi-snooze-until-deployed` is picked up at once, not at the next poll.
   const watcher = watch(queueDir(api.folder), () => void tick(current));
-  api.tools?.register([
-    ...replyTools(api, () => supportCreds(current.support)),
-    ...releaseNoteTools(api),
-    rabbitTool(async (name) => (await api.vault?.read(name)) ?? null),
-  ]);
+  api.tools?.register(odiTools(api, () => supportCreds(current.support)));
   // The Prod data chip follows an app starting or stopping at once, not at the next poll.
   api.onSessionApps?.(() => show(current));
   await tick(current);

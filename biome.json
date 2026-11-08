@@ -25,7 +25,7 @@
         "noNonNullAssertion": "error",
         "noExcessiveLinesPerFile": {
           "level": "error",
-          "options": { "maxLines": 510, "skipBlankLines": false }
+          "options": { "maxLines": 500, "skipBlankLines": false }
         }
       }
     }

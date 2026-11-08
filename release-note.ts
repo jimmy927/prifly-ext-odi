@@ -10,8 +10,6 @@ import type { ExtensionApi } from "./prifly-api";
 import { needsReleaseNote } from "./release-note-rules";
 import type { State } from "./state";
 
-export { releaseNoteTools } from "./release-note-card";
-
 /** How many asked shas are kept. */
 const KEEP = 500;
 

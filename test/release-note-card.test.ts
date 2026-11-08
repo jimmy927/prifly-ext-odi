@@ -152,6 +152,19 @@ describe("odi_releasenote_confirm", () => {
     expect(await read(folder, "en.md")).toBe(EN);
   });
 
+  test("plain confirm keeps files byte for byte: no final newline, CRLF", async () => {
+    const folder = await draft();
+    const bare = "# No final newline";
+    const crlf = "# Röster\r\n\r\nText\r\n";
+    await writeFile(join(folder, "en.md"), bare);
+    await writeFile(join(folder, "sv.md"), crlf);
+    const answer = await run(plainApi(true).api, folder);
+    expect(answer).toContain("The reader approved the release note");
+    expect(answer).not.toContain("edited");
+    expect(await read(folder, "en.md")).toBe(bare);
+    expect(await read(folder, "sv.md")).toBe(crlf);
+  });
+
   test("a declined confirm is not approval", async () => {
     const answer = await run(plainApi(false).api, await draft());
     expect(answer).toContain("did not approve");
