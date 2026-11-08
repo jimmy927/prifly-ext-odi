@@ -215,6 +215,12 @@ export async function commitsBetween(
       });
 }
 
+/** The paths one commit changed (a merge lists none: the commits it brought in are listed on their own). */
+export async function changedPaths(cwd: string, sha: string, machine?: Machine): Promise<string[]> {
+  const out = await ok(cwd, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha], machine);
+  return out === "" ? [] : out.split("\n");
+}
+
 /** Each first-parent step between from and to, with the commits it brought in. */
 export async function stepsBetween(
   cwd: string,

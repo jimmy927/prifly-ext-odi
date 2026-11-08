@@ -50,6 +50,7 @@ import { addProdDataChips } from "./prod-data";
 import { drain, queueDir, type Snooze } from "./queue";
 import { rabbitTool } from "./rabbit";
 import { watchCheckout } from "./ref-watch";
+import { nudgeReleaseNotes } from "./release-note";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
@@ -165,6 +166,7 @@ async function tick(at: World): Promise<void> {
     at.state.repoMachine = repoMachine;
     followBranches(at);
     await wake(at, prod, repoDir, repoMachine);
+    await nudgeReleaseNotes(at, snapshot.groups, repoDir, repoMachine);
     prune(at);
     show(at);
   } catch (caught) {

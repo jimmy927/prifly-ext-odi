@@ -24,6 +24,8 @@ export type State = {
   repoMachine: string | null;
   /** The reader's standing wake message ("Always this one"), applied to every ODI session; null asks each time. */
   wakeMessage: string | null;
+  /** Release-note nudges: the origin/master sha first seen (commits at or before it are never asked about) and the shas already decided. */
+  releaseNotes: { baseline: string | null; asked: string[] };
 };
 
 export const DEFAULTS: Config = {
@@ -77,6 +79,16 @@ export function parseState(raw: unknown): State {
     repoDir: savedText(given["repoDir"]) ?? "",
     repoMachine: savedText(given["repoMachine"]),
     wakeMessage: savedText(given["wakeMessage"]),
+    releaseNotes: parseReleaseNotes(given["releaseNotes"]),
+  };
+}
+
+function parseReleaseNotes(raw: unknown): State["releaseNotes"] {
+  const given = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const asked = Array.isArray(given["asked"]) ? given["asked"] : [];
+  return {
+    baseline: savedText(given["baseline"]),
+    asked: asked.filter((sha): sha is string => typeof sha === "string"),
   };
 }
 

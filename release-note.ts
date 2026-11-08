@@ -1,0 +1,96 @@
+/**
+ * When a session's commits land on origin/master touching what a customer can
+ * see, with no release note among them, that session is told once to write it.
+ */
+
+import * as git from "./git";
+import type { Commit, Group } from "./grouping";
+import { MASTER } from "./poll";
+import type { ExtensionApi } from "./prifly-api";
+import { needsReleaseNote } from "./release-note-rules";
+import type { State } from "./state";
+
+/** How many asked shas are kept. */
+const KEEP = 500;
+
+type Ask = { api: Pick<ExtensionApi, "prompt" | "log">; state: State };
+type Where = { dir: string; machine: string | null };
+
+export function releaseNoteNotice(commits: Commit[]): string {
+  const lines = commits.map((commit) => `- ${commit.sha.slice(0, 7)} ${commit.subject}`).join("\n");
+  return [
+    "Your work landed on origin/master of the ODI repo:",
+    lines,
+    "It touches code a customer of Artemis may see, and no release note came with it.",
+    "If a customer of Artemis can see the change, write its release note following .claude/skills/releasenotes/SKILL.md as a writer drop and land it, so it ships with the next deploy.",
+    'If no customer can see it, reply "no release note needed" and do nothing else.',
+  ].join("\n");
+}
+
+/** The group's commits not asked about and not at or before the baseline. */
+async function freshCommits(
+  at: Ask,
+  group: Group,
+  baseline: string,
+  in_: Where,
+): Promise<Commit[]> {
+  const fresh: Commit[] = [];
+  for (const commit of group.commits) {
+    if (at.state.releaseNotes.asked.includes(commit.sha)) continue;
+    try {
+      if (await git.isAncestor(in_.dir, commit.sha, baseline, in_.machine)) continue;
+    } catch (caught) {
+      at.api.log("release_note_check_failed", { sha: commit.sha, message: String(caught) });
+      continue;
+    }
+    fresh.push(commit);
+  }
+  return fresh;
+}
+
+/** Whether the group is settled (asked, no note needed, or no session); false: try again next poll. */
+async function askGroup(at: Ask, group: Group, fresh: Commit[], in_: Where): Promise<boolean> {
+  if (group.session === null) {
+    at.api.log("release_note_no_session", {
+      commits: fresh.map((commit) => commit.sha.slice(0, 7)).join(","),
+    });
+    return true;
+  }
+  const changed = await Promise.all(
+    fresh.map((commit) => git.changedPaths(in_.dir, commit.sha, in_.machine)),
+  );
+  if (!needsReleaseNote(changed.flat())) return true;
+  const { delivered } = await at.api.prompt(group.session.id, releaseNoteNotice(fresh));
+  if (delivered) {
+    at.api.log("release_note_asked", { session: group.session.id, commits: fresh.length });
+  }
+  return delivered;
+}
+
+/**
+ * Ask each landed session group once. The first run only records origin/master
+ * as the baseline; commits at or before it are never asked about. A failure is
+ * logged and tried again on the next poll, never stopping it.
+ */
+export async function nudgeReleaseNotes(
+  at: Ask,
+  groups: Group[],
+  dir: string,
+  machine: string | null,
+): Promise<void> {
+  const notes = at.state.releaseNotes;
+  const in_ = { dir, machine };
+  try {
+    if (notes.baseline === null) {
+      notes.baseline = await git.revParse(dir, MASTER, machine);
+      return;
+    }
+    for (const group of groups) {
+      const fresh = await freshCommits(at, group, notes.baseline, in_);
+      if (fresh.length === 0 || !(await askGroup(at, group, fresh, in_))) continue;
+      notes.asked = [...notes.asked, ...fresh.map((commit) => commit.sha)].slice(-KEEP);
+    }
+  } catch (caught) {
+    at.api.log("release_note_check_failed", { message: String(caught) });
+  }
+}
