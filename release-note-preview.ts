@@ -64,9 +64,16 @@ const DOCKER_SCRIPT = [
   // The mounted checkout hides the image's /code/node_modules, and a Windows checkout has none: a named
   // volume keyed by the image id is filled from the image the first time (minutes), instant after.
   `id=$(docker image inspect -f '{{.Id}}' "$img:$tag" | cut -c8-19)`,
+  '[ -n "$id" ] || { echo "docker image inspect $img:$tag gave no image id" >&2; exit 27; }',
+  // Docker fills a new volume only from the image's content at the volume's destination, and the image's
+  // modules are at /code/node_modules: fill it there once, with no checkout mounted (it copies when the volume
+  // is empty and does nothing once it has content).
+  'f=$(docker run --rm --network none --mount type=volume,src=odi-preview-modules-$id,dst=/code/node_modules --entrypoint true "$img:$tag" 2>&1) || { echo "Could not fill the node_modules volume: $(printf %s "$f" | grep -v \'^[[:space:]]*$\' | grep -v -e "^Run \'docker" -e "^Usage:" | tail -n 1)" >&2; exit 28; }',
   // The checkout is mounted read-only, so Docker cannot create a /code/node_modules mountpoint in one that
   // has none ("mkdirat ... read-only file system"). Node and bun resolution walk up to /node_modules at the
-  // filesystem root, so the volume goes there instead when the checkout has no node_modules folder.
+  // filesystem root, so the volume goes there instead when the checkout has no node_modules folder. A checkout
+  // that has its own (a Linux one, since Windows ones are the wrong platform) is covered by the image's modules
+  // at /code/node_modules: the image's CI-matched set wins, as in the live-verified run.
   'mods=/node_modules; [ -d "$root/node_modules" ] && mods=/code/node_modules',
   "out=$(mktemp -d) || exit 1",
   'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=$mods -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | grep -v -e "^Run \'docker" -e "^Usage:" | tail -n 1 >&2; exit $code; }',

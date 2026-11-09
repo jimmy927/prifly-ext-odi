@@ -245,6 +245,7 @@ describe("renderPreviews for a Windows checkout", () => {
     expect(script).toContain("command -v bun");
     expect(script).toContain("bun is not installed in");
     expect(script).toContain("docker image inspect -f '{{.Id}}'");
+    expect(script).toContain("--entrypoint true");
     expect(script).toContain("--mount type=volume,src=odi-preview-modules-$id,dst=$mods");
     expect(script).toContain(
       'mods=/node_modules; [ -d "$root/node_modules" ] && mods=/code/node_modules',
@@ -358,7 +359,7 @@ describe("the docker script under sh", () => {
     [
       'case "$*" in',
       '  *"image inspect"*) echo sha256:0123456789abcdef; exit 0;;',
-      `  "run "*) printf '%b\\n' ${JSON.stringify(stderr)} >&2; exit 125;;`,
+      `  *"--entrypoint python "*) printf '%b\\n' ${JSON.stringify(stderr)} >&2; exit 125;;`,
       "esac",
       "",
     ].join("\n");
@@ -371,12 +372,33 @@ describe("the docker script under sh", () => {
       const without = await runScriptThrough(null, await homeWith(LOGIN), {
         docker: dockerFailingRun("x"),
       });
-      expect(without.dockerCalls).toContain("dst=/node_modules ");
+      const render = (calls: string) =>
+        calls.split("\n").find((line) => line.includes("--entrypoint python")) ?? "";
+      expect(render(without.dockerCalls)).toContain("dst=/node_modules ");
       const withModules = await runScriptThrough(null, await homeWith(LOGIN), {
         docker: dockerFailingRun("x"),
         nodeModules: true,
       });
-      expect(withModules.dockerCalls).toContain("dst=/code/node_modules ");
+      expect(render(withModules.dockerCalls)).toContain("dst=/code/node_modules ");
+    },
+    30_000,
+  );
+
+  test.skipIf(Bun.which("sh") === null)(
+    "the volume is filled from the image at /code/node_modules, with no checkout mounted, before the render",
+    async () => {
+      const ran = await runScriptThrough(null, await homeWith(LOGIN), {
+        docker: dockerFailingRun("x"),
+      });
+      const runs = ran.dockerCalls.split("\n").filter((line) => line.startsWith("run "));
+      expect(runs).toHaveLength(2);
+      const [fill, render] = runs;
+      expect(fill).toContain("src=odi-preview-modules-0123456789ab,dst=/code/node_modules");
+      expect(fill).toContain("--entrypoint true");
+      expect(fill).not.toContain(":/code:ro");
+      expect(render).toContain("--entrypoint python");
+      expect(render).toContain(":/code:ro");
+      expect(render).toContain("src=odi-preview-modules-0123456789ab,dst=/node_modules");
     },
     30_000,
   );
