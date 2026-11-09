@@ -117,7 +117,11 @@ export function noteSpec(
       : { previews: view.previews, contentLabel: view.contentLabel ?? "Edit text" };
   return {
     title: `Release note: ${basename(folder)}`,
-    summary: view.summary ?? SUMMARY,
+    // The reason is in the summary too: Details is closed, and the reader should know before approving.
+    summary:
+      view.unavailable === undefined
+        ? (view.summary ?? SUMMARY)
+        : `${view.summary ?? SUMMARY}\n\nPreviews unavailable: ${view.unavailable}`,
     content: noteBox(files),
     details: details.join("\n"),
     ...shown,

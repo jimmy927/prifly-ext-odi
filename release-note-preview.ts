@@ -20,13 +20,69 @@ const FILES = [
   ...PAGES.map(([file, label]) => ({ name: `${file}.sv.html`, label: `${label} (sv)` })),
 ];
 
+/** Print each page under a marker line, then remove the throwaway folder `$out`. */
+const PRINT = [
+  `for f in ${FILES.map((file) => file.name).join(" ")}; do printf '\\n${MARK} %s\\n' "$f"; cat "$out/$f"; done`,
+  'rm -rf "$out"',
+];
+
 /** Render in a throwaway folder on the checkout's machine and print each page under a marker line. */
 const SCRIPT = [
   "out=$(mktemp -d) || exit 1",
   'bin/release-note-preview "$1" "$out" >/dev/null || { code=$?; rm -rf "$out"; exit $code; }',
-  `for f in ${FILES.map((file) => file.name).join(" ")}; do printf '\\n${MARK} %s\\n' "$f"; cat "$out/$f"; done`,
-  'rm -rf "$out"',
+  ...PRINT,
 ].join("\n");
+
+/** ODI's CI image, and the docker config its stack uses for the registry (see ODI's scripts/stack_docker.py). */
+const IMAGE = "ghcr.io/artemisrec/odi";
+
+/**
+ * Render a Windows checkout in ODI's CI image, from the WSL distro where ODI's
+ * stack runs. $1 the checkout as that distro sees it (/mnt/c/...), $2 the note
+ * folder relative to it, $3 the branch's image tag ("" for a detached HEAD).
+ * Every refusal is one stderr line saying why; registry calls use the stack's
+ * own config (the Windows one names a credential helper that fails here).
+ */
+const DOCKER_SCRIPT = [
+  `root=$1; note=$2; tag=$3; img=${IMAGE}; cfg="$HOME/.local/share/odi/docker"`,
+  'hint="docker --config $cfg login ghcr.io -u <user> --password-stdin (run scripts/ghcr_login.py through prifly\'s vault entry ghcr-read)"',
+  '[ -f "$root/bin/release-note-preview" ] || { echo "bin/release-note-preview: not found" >&2; exit 20; }',
+  'command -v docker >/dev/null 2>&1 || { echo "Docker Desktop is not running (its WSL integration provides docker); start it" >&2; exit 21; }',
+  `tr -d ' \\n' < "$cfg/config.json" 2>/dev/null | grep -q '"ghcr.io":{"auth":"[^"]' || { echo "The stack's ghcr.io login is missing ($cfg/config.json). Create it with: $hint" >&2; exit 22; }`,
+  'if [ -n "$tag" ]; then',
+  '  m=$(docker --config "$cfg" manifest inspect "$img:$tag" 2>&1 >/dev/null) && rc=0 || rc=$?',
+  "  if [ $rc -ne 0 ]; then",
+  '    if printf %s "$m" | grep -qiE "manifest unknown|no such manifest"; then tag=master',
+  '    else echo "docker manifest inspect $img:$tag failed: $(printf %s "$m" | grep -v \'^[[:space:]]*$\' | tail -n 1)" >&2; exit 23; fi',
+  "  fi",
+  "else tag=master; fi",
+  'p=$(docker --config "$cfg" pull "$img:$tag" 2>&1) || { echo "Could not pull $img:$tag: $(printf %s "$p" | grep -v \'^[[:space:]]*$\' | tail -n 1). Pulls use the stack\'s own login: $hint" >&2; exit 24; }',
+  "out=$(mktemp -d) || exit 1",
+  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | tail -n 1 >&2; exit $code; }',
+  ...PRINT,
+].join("\n");
+
+/** Pulling an image can be slow; a render in the image is not. */
+const DOCKER_TIMEOUT_MS = 300_000;
+
+let previewMachine = "wsl-ubuntu-20.04";
+
+/** The machine (a WSL distro) whose docker renders a Windows checkout's previews; config `previewMachine`. */
+export function usePreviewMachine(machine: string | undefined): void {
+  previewMachine = machine ?? "wsl-ubuntu-20.04";
+}
+
+/** A Windows drive path as the WSL distro sees it: C:\x\y becomes /mnt/c/x/y. */
+export function wslPath(path: string): string {
+  return path
+    .replace(/^([A-Za-z]):/, (_, drive: string) => `/mnt/${drive.toLowerCase()}`)
+    .replaceAll("\\", "/");
+}
+
+/** The tag CI publishes a branch under (ODI's branch_image_tag): anything outside [A-Za-z0-9_.-] becomes "-", cut to 128. */
+export function branchImageTag(branch: string): string {
+  return branch.replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 128);
+}
 
 /** Where a note folder is, as the machine holding it sees it: a WSL share path on this host becomes that distro's own path. */
 export function locate(
@@ -69,16 +125,59 @@ function why(code: number, err: string): string {
   );
 }
 
-/** Render the note folder; never throws: a failure comes back as the reason. */
+const slashes = (path: string): string => path.replaceAll("\\", "/");
+
+/** The note folder relative to its checkout's top (both as git on Windows writes them); null when it is outside. */
+function relativeTo(top: string, folder: string): string | null {
+  const base = `${slashes(top).replace(/\/+$/, "")}/`;
+  const path = slashes(folder);
+  return path.toLowerCase().startsWith(base.toLowerCase()) ? path.slice(base.length) : null;
+}
+
+/** Render a Windows checkout's note in ODI's CI image on the WSL distro. */
+async function renderInDocker(folder: string): Promise<Rendered> {
+  const top = await git.topLevel(folder, null);
+  if (top === null) return { unavailable: `${folder} is not in a git checkout` };
+  const note = relativeTo(top, folder);
+  if (note === null) return { unavailable: `${folder} is not inside its checkout ${top}` };
+  const branch = await git.branchName(top, null);
+  const tag = branch === null ? "" : branchImageTag(branch);
+  const root = wslPath(top);
+  const ran = await git
+    // Run from /tmp, not the checkout: a Windows worktree's .git file names a C:/ path that WSL's git cannot open.
+    // The script uses only its arguments, so where it starts does not matter.
+    .shell("/tmp", DOCKER_SCRIPT, [root, note, tag], previewMachine, DOCKER_TIMEOUT_MS)
+    .catch((caught: unknown) => ({ code: -1, out: "", err: String(caught) }));
+  if (ran.code === 0) return finish(ran.out);
+  if (ran.code === -1)
+    return { unavailable: `the WSL distro ${previewMachine} could not be reached: ${ran.err}` };
+  if (ran.code === 128)
+    return {
+      unavailable: `git could not run the script on ${previewMachine}: ${why(ran.code, ran.err)}`,
+    };
+  return { unavailable: why(ran.code, ran.err) };
+}
+
+function finish(out: string): Rendered {
+  const previews = parsePages(`\n${out}`);
+  return previews === null
+    ? { unavailable: "bin/release-note-preview did not write all six pages" }
+    : { previews };
+}
+
+/**
+ * Render the note folder; never throws: a failure comes back as the reason.
+ * A Windows checkout on this host renders in ODI's CI image through WSL's
+ * docker (its Python has no Django); a WSL share path or a checkout on
+ * another machine runs its own bin/release-note-preview.
+ */
 export async function renderPreviews(folder: string, machine: string | null): Promise<Rendered> {
   const at = locate(folder, machine);
   try {
+    if (at.machine === null && /^[A-Za-z]:[\\/]/.test(at.dir)) return await renderInDocker(at.dir);
     const { code, out, err } = await git.shell(at.dir, SCRIPT, [at.dir], at.machine);
     if (code !== 0) return { unavailable: why(code, err) };
-    const previews = parsePages(`\n${out}`);
-    return previews === null
-      ? { unavailable: "bin/release-note-preview did not write all six pages" }
-      : { previews };
+    return finish(out);
   } catch (caught) {
     return { unavailable: String(caught) };
   }

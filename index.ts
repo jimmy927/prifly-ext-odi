@@ -51,6 +51,7 @@ import { addProdDataChips } from "./prod-data";
 import { drain, queueDir, type Snooze } from "./queue";
 import { watchCheckout } from "./ref-watch";
 import { nudgeReleaseNotes } from "./release-note";
+import { usePreviewMachine } from "./release-note-preview";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
@@ -94,6 +95,7 @@ let world: World | null = null;
 
 export async function activate(api: ExtensionApi): Promise<() => void> {
   const config = await readConfig(api.folder);
+  usePreviewMachine(config.previewMachine);
   const current: World = {
     api,
     config,

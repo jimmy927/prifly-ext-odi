@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { setRunner } from "../git";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, releaseNoteTools } from "../release-note-card";
-import { locate } from "../release-note-preview";
+import {
+  branchImageTag,
+  locate,
+  renderPreviews,
+  usePreviewMachine,
+  wslPath,
+} from "../release-note-preview";
 
 const JSON_TEXT = `${JSON.stringify(
   { audience: "all", level: "minor", summary_en: "Votes", summary_sv: "Röster" },
@@ -47,6 +53,8 @@ function fakeGit(answer: (n: number) => Ran = () => pages("v1")): void {
 function windowWith(edit: (box: string, shown: number) => string | null, previews = true) {
   const specs: ConfirmSpec[] = [];
   const api: NoteCardApi = {
+    // The drafts sit in a temp folder: say they are on a WSL machine, where the folder is run in as given.
+    sessions: () => [{ id: "s", title: "", cwd: "", state: "", machine: "wsl-ubuntu-20.04" }],
     features: previews
       ? ["confirm", "confirm-edit", "confirm-previews"]
       : ["confirm", "confirm-edit"],
@@ -60,7 +68,7 @@ function windowWith(edit: (box: string, shown: number) => string | null, preview
 
 async function run(api: NoteCardApi, folder: string): Promise<string> {
   const [tool] = releaseNoteTools(api);
-  return (await tool?.call({ folder }, {} as ExtensionToolContext)) ?? "";
+  return (await tool?.call({ folder }, { session: "s" } as ExtensionToolContext)) ?? "";
 }
 
 afterEach(() => setRunner(null));
@@ -130,6 +138,17 @@ describe("odi_releasenote_confirm previews", () => {
     expect(win.specs[0]?.contentLabel).toBeUndefined();
     expect(answer).toContain("The reader approved the release note");
     expect(answer).toContain("Previews unavailable: no template for level");
+    // The reason is on the card's summary, not only under Details.
+    expect(win.specs[0]?.summary).toStartWith("Approve this release note.");
+    expect(win.specs[0]?.summary).toContain("Previews unavailable: no template for level");
+    expect(win.specs[0]?.details).toContain("Previews unavailable: no template for level");
+  });
+
+  test("a card with previews has no unavailable line", async () => {
+    fakeGit();
+    const win = windowWith((box) => box);
+    await run(win.api, await draft());
+    expect(win.specs[0]?.summary).not.toContain("unavailable");
   });
 
   test("a failed re-render still shows the edited note, as text, with the reason", async () => {
@@ -166,5 +185,155 @@ describe("odi_releasenote_confirm previews", () => {
       machine: "wsl-ubuntu-20.04",
     });
     expect(locate("/home/j/odi", "wsl-u")).toEqual({ dir: "/home/j/odi", machine: "wsl-u" });
+  });
+});
+
+describe("renderPreviews for a Windows checkout", () => {
+  const FOLDER = "C:\\Users\\jimmy\\src\\odi.worktrees\\odi-42\\releasenotes\\2026-11-09-foo";
+  const TOP = "C:/Users/jimmy/src/odi.worktrees/odi-42";
+  type Call = { cwd: string; args: string[]; machine: string | null | undefined };
+
+  /** Answers the two Windows-side git reads; the shell script call gets `script`. */
+  function windowsGit(script: Ran, branch: string | null = "feature/odi-42 x") {
+    const seen: Call[] = [];
+    setRunner(async (cwd, args, machine) => {
+      seen.push({ cwd, args, machine });
+      if (args[0] === "rev-parse") return { code: 0, out: TOP, err: "" };
+      if (args[0] === "symbolic-ref")
+        return branch === null ? { code: 1, out: "", err: "" } : { code: 0, out: branch, err: "" };
+      return script;
+    });
+    return seen;
+  }
+  const shellCall = (seen: Call[]) => seen.find((call) => call.args[0] === "-c");
+
+  test("runs the docker script on the WSL machine with the translated mount, relative note and branch tag", async () => {
+    const seen = windowsGit(pages("d"));
+    const timers: unknown[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      timers.push(ms);
+      return realSetTimeout(fn, ms);
+    }) as typeof setTimeout;
+    let rendered: Awaited<ReturnType<typeof renderPreviews>>;
+    try {
+      rendered = await renderPreviews(FOLDER, null);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    expect("previews" in rendered && rendered.previews).toHaveLength(6);
+    const call = shellCall(seen);
+    expect(call?.machine).toBe("wsl-ubuntu-20.04");
+    expect(call?.cwd).toBe("/tmp");
+    expect(call?.args.slice(2)).toEqual([
+      "odi-shell",
+      "/mnt/c/Users/jimmy/src/odi.worktrees/odi-42",
+      "releasenotes/2026-11-09-foo",
+      "feature-odi-42-x",
+    ]);
+    const script = call?.args[1] ?? "";
+    expect(script).toContain("docker --config");
+    expect(script).toContain("manifest inspect");
+    expect(script).toContain("manifest unknown|no such manifest");
+    expect(script).toContain("tag=master");
+    expect(script).toContain("--network none");
+    expect(script).toContain('-v "$root:/code:ro"');
+    expect(script).toContain("@@@odi-preview@@@");
+    expect(script).not.toContain("compose");
+    expect(timers).toContain(300_000);
+    // The Windows-side reads ran on this host.
+    expect(seen.filter((one) => one.args[0] !== "-c").every((one) => one.machine === null)).toBe(
+      true,
+    );
+  });
+
+  test("a detached HEAD sends an empty tag (the script uses master)", async () => {
+    const seen = windowsGit(pages("d"), null);
+    await renderPreviews(FOLDER, null);
+    expect(shellCall(seen)?.args.at(-1)).toBe("");
+  });
+
+  test("a configured preview machine is used", async () => {
+    const seen = windowsGit(pages("d"));
+    usePreviewMachine("wsl-debian");
+    try {
+      await renderPreviews(FOLDER, null);
+    } finally {
+      usePreviewMachine(undefined);
+    }
+    expect(shellCall(seen)?.machine).toBe("wsl-debian");
+  });
+
+  const failure = async (script: Ran) => {
+    windowsGit(script);
+    return renderPreviews(FOLDER, null);
+  };
+
+  test("each failure comes back as its reason", async () => {
+    const docker = "Docker Desktop is not running (x); start it";
+    expect(await failure({ code: 21, out: "", err: docker })).toEqual({ unavailable: docker });
+    const login = "The stack's ghcr.io login is missing (c). Create it with: h";
+    expect(await failure({ code: 22, out: "", err: login })).toEqual({ unavailable: login });
+    const pull = "Could not pull i:t: denied. Pulls use the stack's own login: h";
+    expect(await failure({ code: 24, out: "", err: pull })).toEqual({ unavailable: pull });
+    expect(
+      await failure({ code: 20, out: "", err: "bin/release-note-preview: not found" }),
+    ).toEqual({
+      unavailable:
+        "bin/release-note-preview is not in that ODI checkout (odi-189 is not on its branch yet)",
+    });
+    expect(await failure({ code: 1, out: "", err: "ModuleNotFoundError: x\nmore" })).toEqual({
+      unavailable: "ModuleNotFoundError: x",
+    });
+    expect(await failure({ code: 124, out: "", err: "timed out after 300 s" })).toEqual({
+      unavailable: "timed out after 300 s",
+    });
+    expect(await failure({ code: 0, out: "nothing", err: "" })).toEqual({
+      unavailable: "bin/release-note-preview did not write all six pages",
+    });
+  });
+
+  test("an unreachable distro names it", async () => {
+    setRunner(async (_cwd, args) => {
+      if (args[0] === "-c") throw new Error("wsl.exe: connection attempt failed");
+      return args[0] === "rev-parse"
+        ? { code: 0, out: TOP, err: "" }
+        : { code: 0, out: "master", err: "" };
+    });
+    const rendered = await renderPreviews(FOLDER, null);
+    expect("unavailable" in rendered && rendered.unavailable).toContain(
+      "the WSL distro wsl-ubuntu-20.04 could not be reached",
+    );
+  });
+
+  test("a folder outside any checkout is a reason, not a throw", async () => {
+    setRunner(async () => ({ code: 128, out: "", err: "fatal: not a git repository" }));
+    expect(await renderPreviews(FOLDER, null)).toEqual({
+      unavailable: `${FOLDER} is not in a git checkout`,
+    });
+  });
+
+  test("a WSL share path and a checkout on a WSL machine keep the old script", async () => {
+    const seen: Call[] = [];
+    setRunner(async (cwd, args, machine) => {
+      seen.push({ cwd, args, machine });
+      return pages("w");
+    });
+    await renderPreviews("\\\\wsl.localhost\\Ubuntu-20.04\\home\\j\\odi\\releasenotes\\x", null);
+    await renderPreviews("/home/j/odi/releasenotes/x", "wsl-ubuntu-20.04");
+    expect(seen).toHaveLength(2);
+    for (const call of seen) {
+      expect(call.machine).toBe("wsl-ubuntu-20.04");
+      expect(call.args[1]).toContain('bin/release-note-preview "$1" "$out"');
+      expect(call.args[1]).not.toContain("docker");
+    }
+    expect(seen[0]?.cwd).toBe("/home/j/odi/releasenotes/x");
+  });
+
+  test("wslPath and branchImageTag follow ODI", () => {
+    expect(wslPath("C:/Users/j/odi")).toBe("/mnt/c/Users/j/odi");
+    expect(wslPath("D:\\x\\y")).toBe("/mnt/d/x/y");
+    expect(branchImageTag("feature/odi-42+x")).toBe("feature-odi-42-x");
+    expect(branchImageTag("a".repeat(200))).toHaveLength(128);
   });
 });

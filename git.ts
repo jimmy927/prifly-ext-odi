@@ -131,6 +131,12 @@ export async function branchName(cwd: string, machine?: Machine): Promise<string
   return code === 0 ? out : null;
 }
 
+/** The top folder of the checkout holding `cwd`, as that machine's git writes paths; null when it is not in one. */
+export async function topLevel(cwd: string, machine?: Machine): Promise<string | null> {
+  const { code, out } = await run(cwd, ["rev-parse", "--show-toplevel"], machine);
+  return code === 0 && out !== "" ? out : null;
+}
+
 /**
  * Where the session's work starts: the commit the branch was created from (its
  * first reflog entry), else where HEAD leaves origin/master. A HEAD equal to it

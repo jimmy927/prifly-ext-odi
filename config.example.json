@@ -1,5 +1,6 @@
 {
   "healthcheckUrl": "https://odi.artemisrec.com/api/v2/healthcheck/",
   "repo": "artemisrec/odi",
-  "refreshSeconds": 60
+  "refreshSeconds": 60,
+  "previewMachine": "wsl-ubuntu-20.04"
 }

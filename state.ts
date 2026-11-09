@@ -10,7 +10,13 @@ import { join } from "node:path";
 import type { Snooze } from "./queue";
 import { parseSnooze } from "./queue";
 
-export type Config = { healthcheckUrl: string; repo: string; refreshSeconds: number };
+export type Config = {
+  healthcheckUrl: string;
+  repo: string;
+  refreshSeconds: number;
+  /** The WSL distro (machine id) whose docker draws release-note previews of a Windows checkout; default wsl-ubuntu-20.04. */
+  previewMachine?: string;
+};
 
 export type State = {
   /** Commit → epoch ms of the poll that saw prod move to contain it; absent for a commit already live at first sight. */
@@ -41,10 +47,12 @@ export function parseConfig(raw: unknown): Config {
     return typeof value === "string" && value !== "" ? value : fallback;
   };
   const seconds = given["refreshSeconds"];
+  const machine = given["previewMachine"];
   return {
     healthcheckUrl: text("healthcheckUrl", DEFAULTS.healthcheckUrl),
     repo: text("repo", DEFAULTS.repo),
     refreshSeconds: typeof seconds === "number" && seconds >= 5 ? seconds : DEFAULTS.refreshSeconds,
+    ...(typeof machine === "string" && machine !== "" ? { previewMachine: machine } : {}),
   };
 }
 

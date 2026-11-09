@@ -72,9 +72,11 @@ describe("odi_releasenote_confirm", () => {
     await run(fake.api, folder);
     const spec = fake.specs[0] as ConfirmSpec & { content: string };
     expect(spec.title).toContain("Release note: 2026-11-08-vote-count-on-role-card-");
+    // This window has no confirm-previews, so the summary also says why there are none.
     expect(spec.summary).toBe(
-      "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.",
+      "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.\n\nPreviews unavailable: this prifly window cannot draw previews (no confirm-previews)",
     );
+    expect(spec.details).toContain("Previews unavailable: this prifly window cannot draw previews");
     expect(spec.content).toContain("=== en.md ===\n# Votes on the role card");
     expect(spec.content).toContain("=== sv.md ===\n# Röster");
     expect(spec.content).toContain("=== release.json ===\n{");
