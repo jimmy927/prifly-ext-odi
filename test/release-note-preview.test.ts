@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { setRunner } from "../git";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, releaseNoteTools } from "../release-note-card";
@@ -188,25 +188,25 @@ describe("odi_releasenote_confirm previews", () => {
   });
 });
 
+const FOLDER = "C:\\Users\\jimmy\\src\\odi.worktrees\\odi-42\\releasenotes\\2026-11-09-foo";
+const TOP = "C:/Users/jimmy/src/odi.worktrees/odi-42";
+type Call = { cwd: string; args: string[]; machine: string | null | undefined };
+
+/** Answers the two Windows-side git reads; the shell script call gets `script`. */
+function windowsGit(script: Ran, branch: string | null = "feature/odi-42 x") {
+  const seen: Call[] = [];
+  setRunner(async (cwd, args, machine) => {
+    seen.push({ cwd, args, machine });
+    if (args[0] === "rev-parse") return { code: 0, out: TOP, err: "" };
+    if (args[0] === "symbolic-ref")
+      return branch === null ? { code: 1, out: "", err: "" } : { code: 0, out: branch, err: "" };
+    return script;
+  });
+  return seen;
+}
+const shellCall = (seen: Call[]) => seen.find((call) => call.args[0] === "-c");
+
 describe("renderPreviews for a Windows checkout", () => {
-  const FOLDER = "C:\\Users\\jimmy\\src\\odi.worktrees\\odi-42\\releasenotes\\2026-11-09-foo";
-  const TOP = "C:/Users/jimmy/src/odi.worktrees/odi-42";
-  type Call = { cwd: string; args: string[]; machine: string | null | undefined };
-
-  /** Answers the two Windows-side git reads; the shell script call gets `script`. */
-  function windowsGit(script: Ran, branch: string | null = "feature/odi-42 x") {
-    const seen: Call[] = [];
-    setRunner(async (cwd, args, machine) => {
-      seen.push({ cwd, args, machine });
-      if (args[0] === "rev-parse") return { code: 0, out: TOP, err: "" };
-      if (args[0] === "symbolic-ref")
-        return branch === null ? { code: 1, out: "", err: "" } : { code: 0, out: branch, err: "" };
-      return script;
-    });
-    return seen;
-  }
-  const shellCall = (seen: Call[]) => seen.find((call) => call.args[0] === "-c");
-
   test("runs the docker script on the WSL machine with the translated mount, relative note and branch tag", async () => {
     const seen = windowsGit(pages("d"));
     const timers: unknown[] = [];
@@ -240,7 +240,17 @@ describe("renderPreviews for a Windows checkout", () => {
     expect(script).toContain('-v "$root:/code:ro"');
     expect(script).toContain("@@@odi-preview@@@");
     expect(script).not.toContain("compose");
-    expect(timers).toContain(300_000);
+    // bun from this distro, node_modules from a volume keyed by the image id, old volumes removed.
+    expect(script).toContain('-v "$bun:/usr/local/bin/bun:ro"');
+    expect(script).toContain("command -v bun");
+    expect(script).toContain("bun is not installed in");
+    expect(script).toContain("docker image inspect -f '{{.Id}}'");
+    expect(script).toContain(
+      "--mount type=volume,src=odi-preview-modules-$id,dst=/code/node_modules",
+    );
+    expect(script).toContain("docker volume ls -q --filter name=odi-preview-modules-");
+    expect(script).toContain("grep -v '^Bun v'");
+    expect(timers).toContain(600_000);
     // The Windows-side reads ran on this host.
     expect(seen.filter((one) => one.args[0] !== "-c").every((one) => one.machine === null)).toBe(
       true,
@@ -263,7 +273,9 @@ describe("renderPreviews for a Windows checkout", () => {
     }
     expect(shellCall(seen)?.machine).toBe("wsl-debian");
   });
+});
 
+describe("renderPreviews failures and routing", () => {
   const failure = async (script: Ran) => {
     windowsGit(script);
     return renderPreviews(FOLDER, null);
@@ -285,13 +297,68 @@ describe("renderPreviews for a Windows checkout", () => {
     expect(await failure({ code: 1, out: "", err: "ModuleNotFoundError: x\nmore" })).toEqual({
       unavailable: "ModuleNotFoundError: x",
     });
-    expect(await failure({ code: 124, out: "", err: "timed out after 300 s" })).toEqual({
-      unavailable: "timed out after 300 s",
+    expect(await failure({ code: 124, out: "", err: "timed out after 600 s" })).toEqual({
+      unavailable: "timed out after 600 s",
     });
     expect(await failure({ code: 0, out: "nothing", err: "" })).toEqual({
       unavailable: "bin/release-note-preview did not write all six pages",
     });
   });
+
+  /** The script's lines up to and including the one containing `last`, run by sh with `home` as HOME (skipped without sh). */
+  async function runScriptThrough(
+    last: string,
+    home: string,
+  ): Promise<{ code: number; err: string }> {
+    const seen = windowsGit(pages("d"));
+    await renderPreviews(FOLDER, null);
+    const lines = (shellCall(seen)?.args[1] ?? "")
+      .replace(/^alias\.odi-shell=!f\(\) \{ /, "")
+      .split("\n");
+    const upto = lines.slice(0, lines.findIndex((line) => line.includes(last)) + 1).join("\n");
+    const root = await mkdtemp(join(tmpdir(), "odi-root-"));
+    await mkdir(join(root, "bin"));
+    await writeFile(join(root, "bin", "release-note-preview"), "");
+    const stub = await mkdtemp(join(tmpdir(), "odi-stub-"));
+    await writeFile(join(stub, "docker"), "#!/bin/sh\n");
+    await chmod(join(stub, "docker"), 0o755);
+    const child = Bun.spawn(
+      ["sh", "-c", `f() { ${upto}\n}; f "$1" n t`, "sh", root.replaceAll("\\", "/")],
+      {
+        env: {
+          ...process.env,
+          HOME: home.replaceAll("\\", "/"),
+          PATH: `${stub}${delimiter}${process.env["PATH"]}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [err, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    return { code, err };
+  }
+
+  async function homeWith(config: string): Promise<string> {
+    const home = await mkdtemp(join(tmpdir(), "odi-home-"));
+    const dir = join(home, ".local", "share", "odi", "docker");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "config.json"), config);
+    return home;
+  }
+
+  test.skipIf(Bun.which("sh") === null)(
+    "the ghcr login check accepts the tab-indented config Docker writes, and refuses none",
+    async () => {
+      const tabs =
+        '{\n\t"auths": {\n\t\t"ghcr.io": {\n\t\t\t"auth": "dXNlcjp0b2tlbg=="\n\t\t}\n\t}\n}\n';
+      const ok = await runScriptThrough("ghcr.io login is missing", await homeWith(tabs));
+      expect(ok.err).not.toContain("login is missing");
+      const empty = '{\n\t"auths": {\n\t\t"ghcr.io": {}\n\t}\n}\n';
+      const missing = await runScriptThrough("ghcr.io login is missing", await homeWith(empty));
+      expect(missing.code).toBe(22);
+      expect(missing.err).toContain("ghcr.io login is missing");
+    },
+  );
 
   test("an unreachable distro names it", async () => {
     setRunner(async (_cwd, args) => {

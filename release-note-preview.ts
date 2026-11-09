@@ -48,7 +48,8 @@ const DOCKER_SCRIPT = [
   'hint="docker --config $cfg login ghcr.io -u <user> --password-stdin (run scripts/ghcr_login.py through prifly\'s vault entry ghcr-read)"',
   '[ -f "$root/bin/release-note-preview" ] || { echo "bin/release-note-preview: not found" >&2; exit 20; }',
   'command -v docker >/dev/null 2>&1 || { echo "Docker Desktop is not running (its WSL integration provides docker); start it" >&2; exit 21; }',
-  `tr -d ' \\n' < "$cfg/config.json" 2>/dev/null | grep -q '"ghcr.io":{"auth":"[^"]' || { echo "The stack's ghcr.io login is missing ($cfg/config.json). Create it with: $hint" >&2; exit 22; }`,
+  // Docker writes config.json indented with tabs, and "auth" need not be the entry's first key.
+  `tr -d ' \\t\\r\\n' < "$cfg/config.json" 2>/dev/null | grep -q '"ghcr.io":{[^}]*"auth":"[^"]' || { echo "The stack's ghcr.io login is missing ($cfg/config.json). Create it with: $hint" >&2; exit 22; }`,
   'if [ -n "$tag" ]; then',
   '  m=$(docker --config "$cfg" manifest inspect "$img:$tag" 2>&1 >/dev/null) && rc=0 || rc=$?',
   "  if [ $rc -ne 0 ]; then",
@@ -57,13 +58,21 @@ const DOCKER_SCRIPT = [
   "  fi",
   "else tag=master; fi",
   'p=$(docker --config "$cfg" pull "$img:$tag" 2>&1) || { echo "Could not pull $img:$tag: $(printf %s "$p" | grep -v \'^[[:space:]]*$\' | tail -n 1). Pulls use the stack\'s own login: $hint" >&2; exit 24; }',
+  // The renderer shells out to bun, which the CI image lacks: mount this distro's own (Linux) bun.
+  // git's agent may not have ~/.bun/bin on PATH.
+  'bun=$(command -v bun || echo "$HOME/.bun/bin/bun"); [ -x "$bun" ] || { echo "bun is not installed in this WSL distro (the CI image has none; install it with curl -fsSL https://bun.sh/install | bash)" >&2; exit 26; }',
+  // The mounted checkout hides the image's /code/node_modules, and a Windows checkout has none: a named
+  // volume keyed by the image id is filled from the image the first time (minutes), instant after.
+  `id=$(docker image inspect -f '{{.Id}}' "$img:$tag" | cut -c8-19)`,
   "out=$(mktemp -d) || exit 1",
-  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | tail -n 1 >&2; exit $code; }',
+  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=/code/node_modules -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | tail -n 1 >&2; exit $code; }',
+  // Old images' volumes are big; keep only this image's.
+  `docker volume ls -q --filter name=odi-preview-modules- | grep -v "$id" | xargs -r docker volume rm >/dev/null 2>&1 || true`,
   ...PRINT,
 ].join("\n");
 
-/** Pulling an image can be slow; a render in the image is not. */
-const DOCKER_TIMEOUT_MS = 300_000;
+/** A pull can be slow, and the first render of an image fills its node_modules volume (about 2.5 minutes). */
+const DOCKER_TIMEOUT_MS = 600_000;
 
 let previewMachine = "wsl-ubuntu-20.04";
 
