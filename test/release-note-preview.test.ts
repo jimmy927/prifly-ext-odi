@@ -245,8 +245,9 @@ describe("renderPreviews for a Windows checkout", () => {
     expect(script).toContain("command -v bun");
     expect(script).toContain("bun is not installed in");
     expect(script).toContain("docker image inspect -f '{{.Id}}'");
+    expect(script).toContain("--mount type=volume,src=odi-preview-modules-$id,dst=$mods");
     expect(script).toContain(
-      "--mount type=volume,src=odi-preview-modules-$id,dst=/code/node_modules",
+      'mods=/node_modules; [ -d "$root/node_modules" ] && mods=/code/node_modules',
     );
     expect(script).toContain("docker volume ls -q --filter name=odi-preview-modules-");
     expect(script).toContain("grep -v '^Bun v'");
@@ -304,24 +305,37 @@ describe("renderPreviews failures and routing", () => {
       unavailable: "bin/release-note-preview did not write all six pages",
     });
   });
+});
 
-  /** The script's lines up to and including the one containing `last`, run by sh with `home` as HOME (skipped without sh). */
+describe("the docker script under sh", () => {
+  /** The script's lines up to and including the one containing `last` (all of them for null), run by sh with `home` as HOME (skipped without sh). */
   async function runScriptThrough(
-    last: string,
+    last: string | null,
     home: string,
-  ): Promise<{ code: number; err: string }> {
+    stubbed: { docker?: string; nodeModules?: boolean } = {},
+  ): Promise<{ code: number; err: string; dockerCalls: string }> {
     const seen = windowsGit(pages("d"));
     await renderPreviews(FOLDER, null);
     const lines = (shellCall(seen)?.args[1] ?? "")
       .replace(/^alias\.odi-shell=!f\(\) \{ /, "")
+      .replace(/\n\}; f$/, "")
       .split("\n");
-    const upto = lines.slice(0, lines.findIndex((line) => line.includes(last)) + 1).join("\n");
+    const upto = (
+      last === null ? lines : lines.slice(0, lines.findIndex((line) => line.includes(last)) + 1)
+    ).join("\n");
     const root = await mkdtemp(join(tmpdir(), "odi-root-"));
     await mkdir(join(root, "bin"));
     await writeFile(join(root, "bin", "release-note-preview"), "");
+    if (stubbed.nodeModules === true) await mkdir(join(root, "node_modules"));
     const stub = await mkdtemp(join(tmpdir(), "odi-stub-"));
-    await writeFile(join(stub, "docker"), "#!/bin/sh\n");
+    const log = join(stub, "calls").replaceAll("\\", "/");
+    await writeFile(
+      join(stub, "docker"),
+      `#!/bin/sh\necho "$*" >> ${log}\n${stubbed.docker ?? ""}`,
+    );
+    await writeFile(join(stub, "bun"), "#!/bin/sh\n");
     await chmod(join(stub, "docker"), 0o755);
+    await chmod(join(stub, "bun"), 0o755);
     const child = Bun.spawn(
       ["sh", "-c", `f() { ${upto}\n}; f "$1" n t`, "sh", root.replaceAll("\\", "/")],
       {
@@ -335,8 +349,52 @@ describe("renderPreviews failures and routing", () => {
       },
     );
     const [err, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-    return { code, err };
+    const dockerCalls = await readFile(join(stub, "calls"), "utf8").catch(() => "");
+    return { code, err, dockerCalls };
   }
+
+  /** A docker that accepts everything except `run`, which fails with `stderr` and exit 125. */
+  const dockerFailingRun = (stderr: string) =>
+    [
+      'case "$*" in',
+      '  *"image inspect"*) echo sha256:0123456789abcdef; exit 0;;',
+      `  "run "*) printf '%b\\n' ${JSON.stringify(stderr)} >&2; exit 125;;`,
+      "esac",
+      "",
+    ].join("\n");
+  const LOGIN =
+    '{\n\t"auths": {\n\t\t"ghcr.io": {\n\t\t\t"auth": "dXNlcjp0b2tlbg=="\n\t\t}\n\t}\n}\n';
+
+  test.skipIf(Bun.which("sh") === null)(
+    "the modules volume goes to /node_modules unless the checkout has a node_modules folder",
+    async () => {
+      const without = await runScriptThrough(null, await homeWith(LOGIN), {
+        docker: dockerFailingRun("x"),
+      });
+      expect(without.dockerCalls).toContain("dst=/node_modules ");
+      const withModules = await runScriptThrough(null, await homeWith(LOGIN), {
+        docker: dockerFailingRun("x"),
+        nodeModules: true,
+      });
+      expect(withModules.dockerCalls).toContain("dst=/code/node_modules ");
+    },
+    30_000,
+  );
+
+  test.skipIf(Bun.which("sh") === null)(
+    "a docker error gives its own line as the reason, not its usage hint or Bun's footer",
+    async () => {
+      const stderr =
+        "docker: Error response from daemon: make mountpoint \"/code/node_modules\": mkdirat: read-only file system.\nRun 'docker run --help' for more information\nUsage:  docker run [OPTIONS] IMAGE\nBun v1.4.2 (Linux x64)";
+      const ran = await runScriptThrough(null, await homeWith(LOGIN), {
+        docker: dockerFailingRun(stderr),
+      });
+      expect(ran.code).toBe(125);
+      expect(ran.err.trim()).toStartWith("docker: Error response from daemon: make mountpoint");
+      expect(ran.err.trim().split("\n")).toHaveLength(1);
+    },
+    30_000,
+  );
 
   async function homeWith(config: string): Promise<string> {
     const home = await mkdtemp(join(tmpdir(), "odi-home-"));
@@ -358,8 +416,11 @@ describe("renderPreviews failures and routing", () => {
       expect(missing.code).toBe(22);
       expect(missing.err).toContain("ghcr.io login is missing");
     },
+    30_000,
   );
+});
 
+describe("renderPreviews edge cases", () => {
   test("an unreachable distro names it", async () => {
     setRunner(async (_cwd, args) => {
       if (args[0] === "-c") throw new Error("wsl.exe: connection attempt failed");

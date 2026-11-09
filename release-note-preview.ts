@@ -64,8 +64,12 @@ const DOCKER_SCRIPT = [
   // The mounted checkout hides the image's /code/node_modules, and a Windows checkout has none: a named
   // volume keyed by the image id is filled from the image the first time (minutes), instant after.
   `id=$(docker image inspect -f '{{.Id}}' "$img:$tag" | cut -c8-19)`,
+  // The checkout is mounted read-only, so Docker cannot create a /code/node_modules mountpoint in one that
+  // has none ("mkdirat ... read-only file system"). Node and bun resolution walk up to /node_modules at the
+  // filesystem root, so the volume goes there instead when the checkout has no node_modules folder.
+  'mods=/node_modules; [ -d "$root/node_modules" ] && mods=/code/node_modules',
   "out=$(mktemp -d) || exit 1",
-  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=/code/node_modules -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | tail -n 1 >&2; exit $code; }',
+  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=$mods -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | grep -v -e "^Run \'docker" -e "^Usage:" | tail -n 1 >&2; exit $code; }',
   // Old images' volumes are big; keep only this image's.
   `docker volume ls -q --filter name=odi-preview-modules- | grep -v "$id" | xargs -r docker volume rm >/dev/null 2>&1 || true`,
   ...PRINT,
