@@ -1,0 +1,138 @@
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as git from "../git";
+import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
+import { type NoteCardApi, releaseNoteTools } from "../release-note-card";
+
+const JSON_TEXT = `${JSON.stringify(
+  { audience: "all", level: "minor", summary_en: "Votes", summary_sv: "Röster" },
+  null,
+  2,
+)}\n`;
+const EN = "# Votes on the role card\n\nThe role card now shows its vote count.\n";
+const SV = "# Röster på rollkortet\n\nRollkortet visar nu antalet röster.\n";
+
+const WSL = "wsl-ubuntu-20.04";
+const HOME = "/home/jimmy/src/odi.worktrees/x/releasenotes/2026-11-09-preview-test";
+
+async function draft(): Promise<string> {
+  const folder = await mkdtemp(join(tmpdir(), "2026-11-09-machine-"));
+  await writeFile(join(folder, "en.md"), EN);
+  await writeFile(join(folder, "sv.md"), SV);
+  await writeFile(join(folder, "release.json"), JSON_TEXT);
+  return folder;
+}
+
+const read = (folder: string, name: string) => readFile(join(folder, name), "utf8");
+
+type Call = { machine: string | null | undefined; cwd: string };
+
+/** Run the real scripts with sh, over a local folder standing in for the machine's /home folder. */
+function machineAt(root: string, calls: Call[] = []): void {
+  const toSh = (arg: string) =>
+    arg.startsWith(HOME)
+      ? root.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1") + arg.slice(HOME.length)
+      : arg;
+  git.setRunner(async (cwd, args, machine) => {
+    calls.push({ machine, cwd });
+    const alias = args[1] ?? "";
+    const script = alias.slice(alias.indexOf("{ ") + 2, alias.lastIndexOf("\n}; f"));
+    const child = Bun.spawn(
+      ["sh", "-c", `f() { ${script}\n}; f "$@"`, "sh", ...args.slice(3).map(toSh)],
+      { stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true },
+    );
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { code, out: out.trim(), err: err.trim() };
+  });
+}
+
+/** A confirm-edit window whose session runs on `machine`; `edit` answers the box. */
+function windowOn(machine: string | null, edit: (box: string) => string) {
+  const specs: ConfirmSpec[] = [];
+  const api: NoteCardApi = {
+    sessions: () => [{ id: "s1", title: "", cwd: "", state: "", machine }],
+    features: ["confirm", "confirm-edit"],
+    confirmEdit: async (spec) => {
+      specs.push(spec);
+      return edit(spec.content);
+    },
+  };
+  return { api, specs };
+}
+
+async function run(api: NoteCardApi, folder: string): Promise<string> {
+  const [tool] = releaseNoteTools(api);
+  return (await tool?.call({ folder }, { session: "s1" } as ExtensionToolContext)) ?? "";
+}
+
+afterEach(() => git.setRunner(null));
+
+describe("odi_releasenote_confirm on the session's own machine", () => {
+  test("a /home folder is read and written through the machine's shell, never Bun.file", async () => {
+    const root = await draft();
+    const calls: Call[] = [];
+    machineAt(root, calls);
+    const file = spyOn(Bun, "file");
+    const write = spyOn(Bun, "write");
+    try {
+      const win = windowOn(WSL, (box) =>
+        box.replace("now shows its vote count", "visar röster, åäö"),
+      );
+      const answer = await run(win.api, HOME);
+      expect(answer).toContain("The reader edited it first (en.md)");
+      expect(win.specs[0]?.details).toContain(`Folder: ${HOME}`);
+      expect(win.specs[0]?.content).toContain("=== sv.md ===\n# Röster");
+      expect(calls.length).toBeGreaterThanOrEqual(2);
+      expect(calls.every((call) => call.machine === WSL)).toBe(true);
+      expect(file.mock.calls.some((call) => String(call[0]).includes("home"))).toBe(false);
+      expect(write.mock.calls).toHaveLength(0);
+    } finally {
+      file.mockRestore();
+      write.mockRestore();
+    }
+    expect(await read(root, "en.md")).toBe(
+      "# Votes on the role card\n\nThe role card visar röster, åäö.\n",
+    );
+    expect(await read(root, "sv.md")).toBe(SV);
+    expect(await read(root, "release.json")).toBe(JSON_TEXT);
+  });
+
+  test("an edit is written byte for byte, and files not edited stay as they were", async () => {
+    const root = await draft();
+    const crlf = "# Röster\r\n\r\nText\r\n";
+    await writeFile(join(root, "sv.md"), crlf);
+    machineAt(root);
+    await run(windowOn(WSL, (box) => box.replace("# Votes", "# Åsa, Ärlä och Örjan")).api, HOME);
+    expect(await read(root, "en.md")).toBe(
+      "# Åsa, Ärlä och Örjan on the role card\n\nThe role card now shows its vote count.\n",
+    );
+    expect(await readFile(join(root, "sv.md"))).toEqual(Buffer.from(crlf));
+    expect(await read(root, "release.json")).toBe(JSON_TEXT);
+  });
+
+  test("a missing file says so, with the path as the session gave it", async () => {
+    machineAt(await mkdtemp(join(tmpdir(), "empty-remote-")));
+    await expect(run(windowOn(WSL, (box) => box).api, `${HOME}/`)).rejects.toThrow(
+      `Not done: ${HOME}/en.md does not exist.`,
+    );
+  });
+
+  test("a local session is read and written on this host, not through a shell", async () => {
+    const folder = await draft();
+    const calls: Call[] = [];
+    machineAt(folder, calls);
+    const answer = await run(
+      windowOn(null, (box) => box.replace("now shows", "shows")).api,
+      folder,
+    );
+    expect(answer).toContain("edited it first (en.md)");
+    expect(calls).toHaveLength(0);
+    expect(await read(folder, "en.md")).toContain("The role card shows its vote count.");
+  });
+});

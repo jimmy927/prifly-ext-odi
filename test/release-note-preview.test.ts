@@ -12,6 +12,7 @@ import {
   usePreviewMachine,
   wslPath,
 } from "../release-note-preview";
+import { answerNoteScript } from "./note-machine";
 
 const JSON_TEXT = `${JSON.stringify(
   { audience: "all", level: "minor", summary_en: "Votes", summary_sv: "Röster" },
@@ -44,6 +45,9 @@ let calls: string[][] = [];
 function fakeGit(answer: (n: number) => Ran = () => pages("v1")): void {
   calls = [];
   setRunner(async (_cwd, args) => {
+    // The note files are read and written through the machine's shell too: this "machine" is the temp folder.
+    const note = await answerNoteScript(args);
+    if (note !== null) return note;
     calls.push(args);
     return answer(calls.length);
   });
