@@ -17,10 +17,11 @@ export function customerVisible(path: string): boolean {
   return false;
 }
 
-/** A release note is a folder under `releasenotes/`: any path there means the session wrote one. */
-export const hasReleaseNote = (path: string): boolean => path.startsWith("releasenotes/");
-
-/** A group of commits needs a note when it changes customer-visible code and carries none. */
+/**
+ * A group of commits needs a note when it changes customer-visible code. A note
+ * is no longer in git (it is posted to prod), so nothing in the change shows
+ * whether one was written.
+ */
 export function needsReleaseNote(paths: string[]): boolean {
-  return paths.some(customerVisible) && !paths.some(hasReleaseNote);
+  return paths.some(customerVisible);
 }

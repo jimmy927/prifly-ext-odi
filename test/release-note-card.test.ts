@@ -156,7 +156,8 @@ describe("odi_releasenote_confirm form", () => {
     const before = await read(folder, "release.json");
     const answer = await run(formApi((values) => values).api, folder);
     expect(answer).toContain("The reader approved the release note");
-    expect(answer).toContain("Commit the files as they are");
+    expect(answer).toContain("Post the files as they are");
+    expect(answer).toContain("post_release_note");
     expect(await read(folder, "release.json")).toBe(before);
     expect(await read(folder, "en.md")).toBe(EN);
   });
@@ -225,7 +226,7 @@ describe("odi_releasenote_confirm", () => {
     const spec = fake.specs[0] as ConfirmSpec & { content: string };
     expect(spec.title).toContain("Release note: 2026-11-08-vote-count-on-role-card-");
     expect(spec.summary).toBe(
-      "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.",
+      "Approve this release note. Once posted and its commit is deployed, product management or sales review and approve it in Artemis before customers see it.",
     );
     expect(spec.content).toContain("=== en.md ===\n# Votes on the role card");
     expect(spec.content).toContain("=== sv.md ===\n# Röster");
@@ -293,7 +294,7 @@ describe("odi_releasenote_confirm", () => {
     const answer = await run(editApi(() => null).api, folder);
     expect(answer).toContain("Not done");
     expect(answer).toContain("did not approve");
-    expect(answer).toContain("Land nothing");
+    expect(answer).toContain("Post nothing");
     expect(await read(folder, "en.md")).toBe(EN);
   });
 

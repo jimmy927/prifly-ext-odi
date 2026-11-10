@@ -1,8 +1,8 @@
 /**
  * The MCP tool `odi_releasenote_confirm`: a session that has drafted an ODI
- * release note (a `releasenotes/<date>-<slug>/` folder with en.md, sv.md and
+ * release note (a `<date>-<slug>` draft folder with en.md, sv.md and
  * release.json) shows it to the reader on prifly's confirm card before
- * anything lands. Where the window has "confirm-form", the files are edited in a
+ * it is posted to prod (nothing about the note is committed). Where the window has "confirm-form", the files are edited in a
  * form (the two texts, and release.json's fields as labelled fields and
  * dropdowns); otherwise the three files sit in one editable box. Confirm
  * approves them as they are or as the reader edited them (the edit is written
@@ -168,7 +168,7 @@ export function placeOf(folder: string, machine: string | null): Place {
 }
 
 const SUMMARY =
-  "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.";
+  "Approve this release note. Once posted and its commit is deployed, product management or sales review and approve it in Artemis before customers see it.";
 const EDITED_SUMMARY = "You edited the note — check how it looks now.";
 
 /** What the card shows besides the files: the rendered pages. */
@@ -268,7 +268,7 @@ export function noteForm(files: NoteFiles): ConfirmFormField[] {
       label: "Lead picture",
       kind: "text",
       value: value("picture"),
-      hint: "The picture's filename in the folder; required when the audience is all.",
+      hint: "The picture's filename in the draft folder; required when the audience is all.",
     },
   ];
 }
@@ -315,7 +315,7 @@ export function applyForm(
   return next;
 }
 
-const FIX_AND_CALL_AGAIN = "Fix the cause, then call odi_releasenote_confirm again. Land nothing.";
+const FIX_AND_CALL_AGAIN = "Fix the cause, then call odi_releasenote_confirm again. Post nothing.";
 
 /** The error for a render that failed: the reason, the exit code where there is one, and the whole stderr. */
 function failureError({ reason, stderr, code }: Failure): Error {
@@ -337,7 +337,7 @@ async function viewOf(
 ): Promise<View> {
   if (!(api.features ?? []).includes("confirm-previews"))
     throw new Error(
-      "Not done: this prifly window cannot draw previews (no confirm-previews), so no card was shown and the reader has seen nothing. Use a prifly window that has it, then call odi_releasenote_confirm again. Land nothing.",
+      "Not done: this prifly window cannot draw previews (no confirm-previews), so no card was shown and the reader has seen nothing. Use a prifly window that has it, then call odi_releasenote_confirm again. Post nothing.",
     );
   const rendered = await renderPreviews(folder, machine);
   if ("failed" in rendered) throw failureError(rendered.failed);
@@ -348,7 +348,7 @@ const changed = (a: NoteFiles, b: NoteFiles): FileName[] =>
   FILES.filter((name) => a[name] !== b[name]);
 
 const declinedAnswer =
-  "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Land nothing.";
+  "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Post nothing.";
 
 /** The answer to the session, with what the reader changed. */
 function answerOf(original: NoteFiles, current: NoteFiles, approved: boolean): string {
@@ -361,7 +361,9 @@ function answerOf(original: NoteFiles, current: NoteFiles, approved: boolean): s
     );
   }
   if (approved)
-    lines.push(edited.length > 0 ? "Commit exactly these files." : "Commit the files as they are.");
+    lines.push(
+      `${edited.length > 0 ? "Post exactly these files" : "Post the files as they are"}: python manage.py post_release_note <folder> --commit <the sha of your landed commit on master the note describes> (leave --commit out only when the change is already live). Commit nothing; the note lives on prod, not in git.`,
+    );
   return lines.join("\n");
 }
 
@@ -417,7 +419,7 @@ async function confirmNote(
   const edit = form || (api.confirmEdit !== undefined && features.includes("confirm-edit"));
   if (!edit && (api.confirm === undefined || !features.includes("confirm")))
     throw new Error(
-      "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may land unconfirmed.",
+      "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may be posted unconfirmed.",
     );
   const original = await place.read();
   if (!edit) {
@@ -430,20 +432,20 @@ async function confirmNote(
   return answerOf(original, done.current, done.approved);
 }
 
-/** The tool; the session drafts the folder first and calls it before landing. */
+/** The tool; the session drafts the folder in its scratchpad and calls it before posting it to prod. */
 export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
   return [
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE landing it. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish), and en.md and sv.md as editable texts with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows all three files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, landing nothing. Land the note only after the answer says the reader approved it.",
+        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish), and en.md and sv.md as editable texts with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows all three files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. Post the note (post_release_note) only after the answer says the reader approved it; commit nothing.",
       inputSchema: {
         type: "object",
         properties: {
           folder: {
             type: "string",
             description:
-              "Absolute path of the drafted releasenotes/<YYYY-MM-DD>-<slug>/ folder in your worktree or checkout.",
+              "Absolute path of the drafted <YYYY-MM-DD>-<slug> folder (en.md, sv.md, release.json, pictures) in your scratchpad.",
           },
         },
         required: ["folder"],
@@ -451,7 +453,7 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
       async call(args, ctx) {
         const folder = args["folder"];
         if (typeof folder !== "string" || folder === "")
-          throw new Error("folder is the absolute path of the releasenotes/<date>-<slug>/ folder.");
+          throw new Error("folder is the absolute path of the <date>-<slug> draft folder.");
         const machine = api.sessions?.().find((one) => one.id === ctx.session)?.machine ?? null;
         return confirmNote(api, placeOf(folder, machine), machine);
       },

@@ -146,7 +146,7 @@ describe("odi_releasenote_confirm previews", () => {
     // The one-line reason is the last stderr line, not the harmless warning printed first.
     expect(failure).toContain("(TypeError: Bun cannot load the template)");
     expect(failure).toContain("call odi_releasenote_confirm again");
-    expect(failure).toContain("Land nothing");
+    expect(failure).toContain("Post nothing");
     expect(failure).not.toContain("The reader approved");
   });
 
@@ -158,7 +158,7 @@ describe("odi_releasenote_confirm previews", () => {
     expect(win.specs).toHaveLength(1);
     expect(failure).toContain("Exit code: 3");
     expect(failure).toContain("stderr:\nwarning\nboom");
-    expect(failure).toContain("Land nothing");
+    expect(failure).toContain("Post nothing");
   });
 
   test("a WSL share path runs on that distro's machine with its own path", () => {
