@@ -449,6 +449,30 @@ export type ConfirmSpec = {
   previews?: { label: string; html: string }[];
   /** The label of the content (edit) tab; "Text" when left out. Where "confirm-previews". */
   contentLabel?: string;
+  /**
+   * Labelled fields drawn in place of `content` (in its tab, with `previews`):
+   * what `api.confirmForm` asks the reader to fill in. A prifly that predates
+   * it shows `content` and `details` only, so keep them filled. Where
+   * `api.features` includes "confirm-form".
+   */
+  form?: ConfirmFormField[];
+};
+
+/**
+ * One field of a confirm card's form (`ConfirmSpec.form`): a line of `text`
+ * (the default), a `textarea` drawn the card's full width, a `choice` among
+ * `options`, or a `date` (YYYY-MM-DD). A `required` one left empty keeps
+ * Confirm off and says so.
+ */
+export type ConfirmFormField = {
+  key: string;
+  label: string;
+  kind?: "text" | "textarea" | "choice" | "date";
+  value: string;
+  options?: { value: string; label: string }[];
+  required?: boolean;
+  /** A line under the field. */
+  hint?: string;
 };
 
 /** A mail drawn as the recipient will see it. */
@@ -662,6 +686,17 @@ export type ExtensionApi = {
    * on an older prifly.
    */
   confirmEdit?: (spec: ConfirmSpec & { content: string }) => Promise<string | null>;
+  /**
+   * `confirm` with a form the reader fills in: the same card, `form`'s
+   * fields drawn in place of `content` (in its tab, with `previews`).
+   * Resolves with every field's value as the reader left it, by `key`, when
+   * they Confirm; null on Cancel, on feedback and on every no `confirm`
+   * answers false to. Confirm stays off while a `required` field is empty.
+   * Where `api.features` includes "confirm-form".
+   */
+  confirmForm?: (
+    spec: ConfirmSpec & { form: ConfirmFormField[] },
+  ) => Promise<Record<string, string> | null>;
   /** A line in the host's log, under `ext.<id>.<event>`. */
   log(event: string, fields?: Record<string, string | number | boolean | null>): void;
   /** The extension's own folder: where it keeps its config. */

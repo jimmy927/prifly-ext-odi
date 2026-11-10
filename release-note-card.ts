@@ -2,17 +2,22 @@
  * The MCP tool `odi_releasenote_confirm`: a session that has drafted an ODI
  * release note (a `releasenotes/<date>-<slug>/` folder with en.md, sv.md and
  * release.json) shows it to the reader on prifly's confirm card before
- * anything lands. The three files sit in one editable box; Confirm approves
- * them as they are or as the reader edited them (the edit is written back to
- * the folder), and feedback or Cancel sends the session back to revise.
+ * anything lands. Where the window has "confirm-form", the files are edited in a
+ * form (the two texts, and release.json's fields as labelled fields and
+ * dropdowns); otherwise the three files sit in one editable box. Confirm
+ * approves them as they are or as the reader edited them (the edit is written
+ * back to the folder), and feedback or Cancel sends the session back to revise.
  */
 
 import { basename, join, resolve } from "node:path";
 import * as git from "./git";
-import type { ConfirmSpec, ExtensionApi, ExtensionTool } from "./prifly-api";
+import type { ConfirmFormField, ConfirmSpec, ExtensionApi, ExtensionTool } from "./prifly-api";
 import { type Failure, locate, type Preview, renderPreviews } from "./release-note-preview";
 
-export type NoteCardApi = Pick<ExtensionApi, "features" | "confirm" | "confirmEdit"> &
+export type NoteCardApi = Pick<
+  ExtensionApi,
+  "features" | "confirm" | "confirmEdit" | "confirmForm"
+> &
   Partial<Pick<ExtensionApi, "sessions">>;
 
 const FILES = ["en.md", "sv.md", "release.json"] as const;
@@ -202,6 +207,114 @@ export function noteSpec(
   };
 }
 
+const text = (value: unknown): string =>
+  typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
+
+/** The form for a drafted note: the two texts, then release.json's fields (rules: the releasenotes skill). */
+export function noteForm(files: NoteFiles): ConfirmFormField[] {
+  const json = checkJson(files["release.json"]);
+  const value = (key: string) => text(json[key]);
+  return [
+    { key: "en.md", label: "English text", kind: "textarea", value: files["en.md"] },
+    { key: "sv.md", label: "Swedish text", kind: "textarea", value: files["sv.md"] },
+    {
+      key: "summary_en",
+      label: "Summary (English)",
+      kind: "textarea",
+      value: value("summary_en"),
+      required: true,
+      hint: "Exactly one sentence: the line the news email shows for the note.",
+    },
+    {
+      key: "summary_sv",
+      label: "Summary (Swedish)",
+      kind: "textarea",
+      value: value("summary_sv"),
+      required: true,
+    },
+    {
+      key: "audience",
+      label: "Audience",
+      kind: "choice",
+      value: value("audience"),
+      required: true,
+      options: [
+        { value: "all", label: "All users (customers see it once staff approve it)" },
+        { value: "staff", label: "Staff only" },
+      ],
+    },
+    {
+      key: "level",
+      label: "Level",
+      kind: "choice",
+      value: value("level"),
+      required: true,
+      options: [
+        { value: "small", label: "Small: a tweak" },
+        { value: "medium", label: "Medium: a visible improvement" },
+        { value: "large", label: "Large: a new screen or workflow" },
+      ],
+    },
+    { key: "date", label: "Release date", kind: "date", value: value("date"), required: true },
+    {
+      key: "ticket",
+      label: "Ticket",
+      kind: "text",
+      value: value("ticket"),
+      hint: "Empty for none",
+    },
+    {
+      key: "picture",
+      label: "Lead picture",
+      kind: "text",
+      value: value("picture"),
+      hint: "The picture's filename in the folder; required when the audience is all.",
+    },
+  ];
+}
+
+/** The card with its form; `content` stays the box text for a prifly without "confirm-form". */
+export function formSpec(
+  folder: string,
+  files: NoteFiles,
+  view: View = {},
+): ConfirmSpec & { form: ConfirmFormField[] } {
+  return { ...noteSpec(folder, files, view), form: noteForm(files) };
+}
+
+/**
+ * The files after the reader's form answer, compared with what the form showed:
+ * only a changed field is touched, release.json keeps its other keys and its
+ * key order (a new key goes last), an empty ticket is null and an emptied
+ * picture drops its key.
+ */
+export function applyForm(
+  shown: ConfirmFormField[],
+  answer: Record<string, string>,
+  files: NoteFiles,
+): NoteFiles {
+  const next = { ...files };
+  const json = checkJson(files["release.json"]);
+  let jsonChanged = false;
+  for (const field of shown) {
+    const now = answer[field.key] ?? field.value;
+    if (now === field.value) continue;
+    if (field.key === "en.md" || field.key === "sv.md") {
+      next[field.key] = `${now.replaceAll("\r\n", "\n").replace(/^\n+|\n+$/g, "")}\n`;
+      continue;
+    }
+    jsonChanged = true;
+    if (field.key === "ticket" && now === "") json[field.key] = null;
+    else if (field.key === "picture" && now === "") delete json[field.key];
+    else json[field.key] = now;
+  }
+  if (jsonChanged) {
+    next["release.json"] = `${JSON.stringify(json, null, 2)}\n`;
+    checkJson(next["release.json"]);
+  }
+  return next;
+}
+
 const FIX_AND_CALL_AGAIN = "Fix the cause, then call odi_releasenote_confirm again. Land nothing.";
 
 /** The error for a render that failed: the reason, the exit code where there is one, and the whole stderr. */
@@ -258,18 +371,30 @@ async function editLoop(
   place: Place,
   machine: string | null,
   original: NoteFiles,
+  form: boolean,
 ): Promise<{ current: NoteFiles; approved: boolean }> {
   const folder = place.shown;
   let current = original;
   let view = await viewOf(api, folder, machine, SUMMARY);
   for (;;) {
-    const spec = noteSpec(folder, current, view);
-    const answer = await api.confirmEdit?.(spec);
-    if (answer === null || answer === undefined) return { current, approved: false };
-    const result = parseBox(answer);
-    checkJson(result["release.json"]);
-    // Compare against what the box showed, so trailing newlines alone are not an edit.
-    const edited = changed(parseBox(spec.content), result);
+    let result: NoteFiles;
+    let shown: NoteFiles;
+    if (form) {
+      const spec = formSpec(folder, current, view);
+      const answer = await api.confirmForm?.(spec);
+      if (answer === null || answer === undefined) return { current, approved: false };
+      shown = current;
+      result = applyForm(spec.form, answer, current);
+    } else {
+      const spec = noteSpec(folder, current, view);
+      const answer = await api.confirmEdit?.(spec);
+      if (answer === null || answer === undefined) return { current, approved: false };
+      result = parseBox(answer);
+      checkJson(result["release.json"]);
+      // Compare against what the box showed, so trailing newlines alone are not an edit.
+      shown = parseBox(spec.content);
+    }
+    const edited = changed(shown, result);
     if (edited.length === 0) return { current, approved: true };
     current = { ...current };
     for (const name of edited) {
@@ -288,7 +413,8 @@ async function confirmNote(
 ): Promise<string> {
   const folder = place.shown;
   const features = api.features ?? [];
-  const edit = api.confirmEdit !== undefined && features.includes("confirm-edit");
+  const form = api.confirmForm !== undefined && features.includes("confirm-form");
+  const edit = form || (api.confirmEdit !== undefined && features.includes("confirm-edit"));
   if (!edit && (api.confirm === undefined || !features.includes("confirm")))
     throw new Error(
       "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may land unconfirmed.",
@@ -300,7 +426,7 @@ async function confirmNote(
     const approved = (await api.confirm?.(noteSpec(folder, original, view))) === true;
     return answerOf(original, original, approved);
   }
-  const done = await editLoop(api, place, machine, original);
+  const done = await editLoop(api, place, machine, original, form);
   return answerOf(original, done.current, done.approved);
 }
 
@@ -310,7 +436,7 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE landing it. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish), and en.md, sv.md and release.json in an editable box; they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, landing nothing. Land the note only after the answer says the reader approved it.",
+        "Show a drafted ODI release note to the reader for approval BEFORE landing it. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish), and en.md and sv.md as editable texts with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows all three files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, landing nothing. Land the note only after the answer says the reader approved it.",
       inputSchema: {
         type: "object",
         properties: {
