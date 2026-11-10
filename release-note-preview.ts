@@ -7,7 +7,9 @@
 import * as git from "./git";
 
 export type Preview = { label: string; html: string };
-export type Rendered = { previews: Preview[] } | { unavailable: string };
+/** Why a render failed: a one-line reason, the render's whole stderr, and its exit code (null where nothing ran). */
+export type Failure = { reason: string; stderr: string; code: number | null };
+export type Rendered = { previews: Preview[] } | { failed: Failure };
 
 const MARK = "@@@odi-preview@@@";
 const PAGES: [file: string, label: string][] = [
@@ -40,8 +42,8 @@ const IMAGE = "ghcr.io/artemisrec/odi";
  * Render a Windows checkout in ODI's CI image, from the WSL distro where ODI's
  * stack runs. $1 the checkout as that distro sees it (/mnt/c/...), $2 the note
  * folder relative to it, $3 the branch's image tag ("" for a detached HEAD).
- * Every refusal is one stderr line saying why; registry calls use the stack's
- * own config (the Windows one names a credential helper that fails here).
+ * Every refusal is one stderr line saying why, and the renderer's own stderr
+ * passes through whole; registry calls use the stack's own config (the Windows one names a credential helper that fails here).
  */
 const DOCKER_SCRIPT = [
   `root=$1; note=$2; tag=$3; img=${IMAGE}; cfg="$HOME/.local/share/odi/docker"`,
@@ -76,7 +78,7 @@ const DOCKER_SCRIPT = [
   // at /code/node_modules: the image's CI-matched set wins, as in the live-verified run.
   'mods=/node_modules; [ -d "$root/node_modules" ] && mods=/code/node_modules',
   "out=$(mktemp -d) || exit 1",
-  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=$mods -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | grep -v -e "^Run \'docker" -e "^Usage:" | tail -n 1 >&2; exit $code; }',
+  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=$mods -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | grep -v -e "^Run \'docker" -e "^Usage:" >&2; exit $code; }',
   // Old images' volumes are big; keep only this image's.
   `docker volume ls -q --filter name=odi-preview-modules- | grep -v "$id" | xargs -r docker volume rm >/dev/null 2>&1 || true`,
   ...PRINT,
@@ -134,16 +136,21 @@ export function parsePages(out: string): Preview[] | null {
   return previews;
 }
 
-function why(code: number, err: string): string {
+/** The one-line reason for a failed run: the last non-empty stderr line, the error itself (warnings come first). */
+export function why(code: number, err: string): string {
   if (code === 127 || /bin\/release-note-preview: (no such file|not found)/i.test(err))
     return "bin/release-note-preview is not in that ODI checkout (odi-189 is not on its branch yet)";
   return (
     err
       .split("\n")
-      .find((line) => line.trim() !== "")
+      .findLast((line) => line.trim() !== "")
       ?.trim() ?? `exited with code ${code}`
   );
 }
+
+const failed = (reason: string, stderr: string, code: number | null): Rendered => ({
+  failed: { reason, stderr, code },
+});
 
 const slashes = (path: string): string => path.replaceAll("\\", "/");
 
@@ -157,9 +164,9 @@ function relativeTo(top: string, folder: string): string | null {
 /** Render a Windows checkout's note in ODI's CI image on the WSL distro. */
 async function renderInDocker(folder: string): Promise<Rendered> {
   const top = await git.topLevel(folder, null);
-  if (top === null) return { unavailable: `${folder} is not in a git checkout` };
+  if (top === null) return failed(`${folder} is not in a git checkout`, "", null);
   const note = relativeTo(top, folder);
-  if (note === null) return { unavailable: `${folder} is not inside its checkout ${top}` };
+  if (note === null) return failed(`${folder} is not inside its checkout ${top}`, "", null);
   const branch = await git.branchName(top, null);
   const tag = branch === null ? "" : branchImageTag(branch);
   const root = wslPath(top);
@@ -168,25 +175,32 @@ async function renderInDocker(folder: string): Promise<Rendered> {
     // The script uses only its arguments, so where it starts does not matter.
     .shell("/tmp", DOCKER_SCRIPT, [root, note, tag], previewMachine, DOCKER_TIMEOUT_MS)
     .catch((caught: unknown) => ({ code: -1, out: "", err: String(caught) }));
-  if (ran.code === 0) return finish(ran.out);
+  if (ran.code === 0) return finish(ran.out, ran.err);
   if (ran.code === -1)
-    return { unavailable: `the WSL distro ${previewMachine} could not be reached: ${ran.err}` };
+    return failed(
+      `the WSL distro ${previewMachine} could not be reached: ${ran.err}`,
+      ran.err,
+      null,
+    );
   if (ran.code === 128)
-    return {
-      unavailable: `git could not run the script on ${previewMachine}: ${why(ran.code, ran.err)}`,
-    };
-  return { unavailable: why(ran.code, ran.err) };
+    return failed(
+      `git could not run the script on ${previewMachine}: ${why(ran.code, ran.err)}`,
+      ran.err,
+      ran.code,
+    );
+  return failed(why(ran.code, ran.err), ran.err, ran.code);
 }
 
-function finish(out: string): Rendered {
+function finish(out: string, err: string): Rendered {
   const previews = parsePages(`\n${out}`);
   return previews === null
-    ? { unavailable: "bin/release-note-preview did not write all six pages" }
+    ? failed("bin/release-note-preview did not write all six pages", err, 0)
     : { previews };
 }
 
 /**
- * Render the note folder; never throws: a failure comes back as the reason.
+ * Render the note folder; never throws: a failure comes back with its reason,
+ * whole stderr and exit code.
  * A Windows checkout on this host renders in ODI's CI image through WSL's
  * docker (its Python has no Django); a WSL share path or a checkout on
  * another machine runs its own bin/release-note-preview.
@@ -196,9 +210,9 @@ export async function renderPreviews(folder: string, machine: string | null): Pr
   try {
     if (at.machine === null && /^[A-Za-z]:[\\/]/.test(at.dir)) return await renderInDocker(at.dir);
     const { code, out, err } = await git.shell(at.dir, SCRIPT, [at.dir], at.machine);
-    if (code !== 0) return { unavailable: why(code, err) };
-    return finish(out);
+    if (code !== 0) return failed(why(code, err), err, code);
+    return finish(out, err);
   } catch (caught) {
-    return { unavailable: String(caught) };
+    return failed(String(caught), String(caught), null);
   }
 }

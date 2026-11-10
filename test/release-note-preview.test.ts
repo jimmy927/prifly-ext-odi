@@ -10,6 +10,7 @@ import {
   locate,
   renderPreviews,
   usePreviewMachine,
+  why,
   wslPath,
 } from "../release-note-preview";
 import { answerNoteScript } from "./note-machine";
@@ -101,7 +102,6 @@ describe("odi_releasenote_confirm previews", () => {
     expect(name).toBe("odi-shell");
     expect(dir).toContain("2026-11-08-vote-count-");
     expect(answer).toContain("The reader approved the release note");
-    expect(answer).not.toContain("Previews unavailable");
   });
 
   test("an edit is written, re-rendered, and the card shown again until confirmed", async () => {
@@ -134,49 +134,31 @@ describe("odi_releasenote_confirm previews", () => {
     expect(await read(folder, "en.md")).toContain("tally");
   });
 
-  test("a failing command gives the text card and the reason in the answer", async () => {
-    fakeGit(() => ({ code: 3, out: "", err: "no template for level\nmore" }));
+  test("a failing render is an error with the whole stderr and the exit code, and no card", async () => {
+    const stderr = "Unable to find local_settings.py\nTypeError: Bun cannot load the template";
+    fakeGit(() => ({ code: 1, out: "", err: stderr }));
     const win = windowWith((box) => box);
-    const answer = await run(win.api, await draft());
-    expect(win.specs[0]?.previews).toBeUndefined();
-    expect(win.specs[0]?.contentLabel).toBeUndefined();
-    expect(answer).toContain("The reader approved the release note");
-    expect(answer).toContain("Previews unavailable: no template for level");
-    // The reason is on the card's summary, not only under Details.
-    expect(win.specs[0]?.summary).toStartWith("Approve this release note.");
-    expect(win.specs[0]?.summary).toContain("Previews unavailable: no template for level");
-    expect(win.specs[0]?.details).toContain("Previews unavailable: no template for level");
+    const failure = await run(win.api, await draft()).catch((caught: unknown) => String(caught));
+    expect(win.specs).toHaveLength(0);
+    expect(failure).toContain("Not done");
+    expect(failure).toContain("Exit code: 1");
+    expect(failure).toContain(stderr);
+    // The one-line reason is the last stderr line, not the harmless warning printed first.
+    expect(failure).toContain("(TypeError: Bun cannot load the template)");
+    expect(failure).toContain("call odi_releasenote_confirm again");
+    expect(failure).toContain("Land nothing");
+    expect(failure).not.toContain("The reader approved");
   });
 
-  test("a card with previews has no unavailable line", async () => {
-    fakeGit();
-    const win = windowWith((box) => box);
-    await run(win.api, await draft());
-    expect(win.specs[0]?.summary).not.toContain("unavailable");
-  });
-
-  test("a failed re-render still shows the edited note, as text, with the reason", async () => {
-    fakeGit((n) => (n === 1 ? pages("v1") : { code: 3, out: "", err: "boom" }));
+  test("a failed re-render after an edit ends the loop with the error", async () => {
+    fakeGit((n) => (n === 1 ? pages("v1") : { code: 3, out: "", err: "warning\nboom" }));
     const win = windowWith((box, shown) => (shown === 1 ? box.replace("vote", "ballot") : box));
-    const answer = await run(win.api, await draft());
-    expect(win.specs).toHaveLength(2);
-    expect(win.specs[1]?.previews).toBeUndefined();
-    expect(answer).toContain("Previews unavailable: boom");
-  });
-
-  test("a missing command names odi-189", async () => {
-    fakeGit(() => ({ code: 127, out: "", err: "bin/release-note-preview: not found" }));
-    const answer = await run(windowWith((box) => box).api, await draft());
-    expect(answer).toContain("Previews unavailable: bin/release-note-preview is not in that ODI");
-  });
-
-  test("without confirm-previews the command is not run", async () => {
-    fakeGit();
-    const win = windowWith((box) => box, false);
-    const answer = await run(win.api, await draft());
-    expect(calls).toHaveLength(0);
-    expect(win.specs[0]?.previews).toBeUndefined();
-    expect(answer).toContain("Previews unavailable: this prifly window cannot draw previews");
+    const failure = await run(win.api, await draft()).catch((caught: unknown) => String(caught));
+    // Only the first showing happened; the failed re-render shows no text-only card.
+    expect(win.specs).toHaveLength(1);
+    expect(failure).toContain("Exit code: 3");
+    expect(failure).toContain("stderr:\nwarning\nboom");
+    expect(failure).toContain("Land nothing");
   });
 
   test("a WSL share path runs on that distro's machine with its own path", () => {
@@ -287,28 +269,47 @@ describe("renderPreviews failures and routing", () => {
     return renderPreviews(FOLDER, null);
   };
 
-  test("each failure comes back as its reason", async () => {
+  test("each failure comes back as its reason, whole stderr and exit code", async () => {
     const docker = "Docker Desktop is not running (x); start it";
-    expect(await failure({ code: 21, out: "", err: docker })).toEqual({ unavailable: docker });
-    const login = "The stack's ghcr.io login is missing (c). Create it with: h";
-    expect(await failure({ code: 22, out: "", err: login })).toEqual({ unavailable: login });
-    const pull = "Could not pull i:t: denied. Pulls use the stack's own login: h";
-    expect(await failure({ code: 24, out: "", err: pull })).toEqual({ unavailable: pull });
-    expect(
-      await failure({ code: 20, out: "", err: "bin/release-note-preview: not found" }),
-    ).toEqual({
-      unavailable:
-        "bin/release-note-preview is not in that ODI checkout (odi-189 is not on its branch yet)",
+    expect(await failure({ code: 21, out: "", err: docker })).toEqual({
+      failed: { reason: docker, stderr: docker, code: 21 },
     });
-    expect(await failure({ code: 1, out: "", err: "ModuleNotFoundError: x\nmore" })).toEqual({
-      unavailable: "ModuleNotFoundError: x",
+    const login = "The stack's ghcr.io login is missing (c). Create it with: h";
+    expect(await failure({ code: 22, out: "", err: login })).toEqual({
+      failed: { reason: login, stderr: login, code: 22 },
+    });
+    const pull = "Could not pull i:t: denied. Pulls use the stack's own login: h";
+    expect(await failure({ code: 24, out: "", err: pull })).toEqual({
+      failed: { reason: pull, stderr: pull, code: 24 },
+    });
+    const missing = "bin/release-note-preview: not found";
+    expect(await failure({ code: 20, out: "", err: missing })).toEqual({
+      failed: {
+        reason:
+          "bin/release-note-preview is not in that ODI checkout (odi-189 is not on its branch yet)",
+        stderr: missing,
+        code: 20,
+      },
+    });
+    const module = "Unable to find local_settings.py\nModuleNotFoundError: x";
+    expect(await failure({ code: 1, out: "", err: module })).toEqual({
+      failed: { reason: "ModuleNotFoundError: x", stderr: module, code: 1 },
     });
     expect(await failure({ code: 124, out: "", err: "timed out after 600 s" })).toEqual({
-      unavailable: "timed out after 600 s",
+      failed: { reason: "timed out after 600 s", stderr: "timed out after 600 s", code: 124 },
     });
     expect(await failure({ code: 0, out: "nothing", err: "" })).toEqual({
-      unavailable: "bin/release-note-preview did not write all six pages",
+      failed: {
+        reason: "bin/release-note-preview did not write all six pages",
+        stderr: "",
+        code: 0,
+      },
     });
+  });
+
+  test("the one-line reason is the last non-empty stderr line", () => {
+    expect(why(1, "first\nsecond\n\nlast\n\n")).toBe("last");
+    expect(why(1, "  \n")).toBe("exited with code 1");
   });
 });
 
@@ -455,15 +456,16 @@ describe("renderPreviews edge cases", () => {
         : { code: 0, out: "master", err: "" };
     });
     const rendered = await renderPreviews(FOLDER, null);
-    expect("unavailable" in rendered && rendered.unavailable).toContain(
+    expect("failed" in rendered && rendered.failed.reason).toContain(
       "the WSL distro wsl-ubuntu-20.04 could not be reached",
     );
+    expect("failed" in rendered && rendered.failed.code).toBeNull();
   });
 
   test("a folder outside any checkout is a reason, not a throw", async () => {
     setRunner(async () => ({ code: 128, out: "", err: "fatal: not a git repository" }));
     expect(await renderPreviews(FOLDER, null)).toEqual({
-      unavailable: `${FOLDER} is not in a git checkout`,
+      failed: { reason: `${FOLDER} is not in a git checkout`, stderr: "", code: null },
     });
   });
 

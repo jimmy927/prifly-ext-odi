@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setRunner } from "../git";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, noteSpec, parseBox, releaseNoteTools } from "../release-note-card";
 
@@ -29,6 +30,13 @@ async function draft(): Promise<string> {
 
 const read = (folder: string, name: string) => readFile(join(folder, name), "utf8");
 
+const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
+/** The renderer's output: the six pages. The card needs them; these tests are about the box. */
+const PAGES = NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${name}</p>`).join("");
+
+beforeEach(() => setRunner(async () => ({ code: 0, out: PAGES, err: "" })));
+afterEach(() => setRunner(null));
+
 type Fake = { api: NoteCardApi; specs: ConfirmSpec[] };
 
 /** A window with confirm-edit answering `edit(box)`, or with plain confirm answering `ok`. */
@@ -37,7 +45,7 @@ function editApi(edit: (box: string) => string | null): Fake {
   return {
     specs,
     api: {
-      features: ["confirm", "confirm-edit"],
+      features: ["confirm", "confirm-edit", "confirm-previews"],
       confirmEdit: async (spec) => {
         specs.push(spec);
         return edit(spec.content);
@@ -51,7 +59,7 @@ function plainApi(ok: boolean): Fake {
   return {
     specs,
     api: {
-      features: ["confirm"],
+      features: ["confirm", "confirm-previews"],
       confirm: async (spec) => {
         specs.push(spec);
         return ok;
@@ -72,11 +80,9 @@ describe("odi_releasenote_confirm", () => {
     await run(fake.api, folder);
     const spec = fake.specs[0] as ConfirmSpec & { content: string };
     expect(spec.title).toContain("Release note: 2026-11-08-vote-count-on-role-card-");
-    // This window has no confirm-previews, so the summary also says why there are none.
     expect(spec.summary).toBe(
-      "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.\n\nPreviews unavailable: this prifly window cannot draw previews (no confirm-previews)",
+      "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.",
     );
-    expect(spec.details).toContain("Previews unavailable: this prifly window cannot draw previews");
     expect(spec.content).toContain("=== en.md ===\n# Votes on the role card");
     expect(spec.content).toContain("=== sv.md ===\n# Röster");
     expect(spec.content).toContain("=== release.json ===\n{");
@@ -178,6 +184,29 @@ describe("odi_releasenote_confirm", () => {
     const folder = await draft();
     await expect(run({}, folder)).rejects.toThrow(/cannot show a confirm card/);
     await expect(run({ features: ["confirm-edit"] }, folder)).rejects.toThrow(/cannot show/);
+  });
+
+  test("a failing render shows no plain card either, and a missing command names odi-189", async () => {
+    const fake = plainApi(true);
+    setRunner(async () => ({ code: 3, out: "", err: "boom" }));
+    await expect(run(fake.api, await draft())).rejects.toThrow(/Exit code: 3\nstderr:\nboom/);
+    setRunner(async () => ({ code: 127, out: "", err: "bin/release-note-preview: not found" }));
+    await expect(run(fake.api, await draft())).rejects.toThrow(
+      "bin/release-note-preview is not in that ODI",
+    );
+    expect(fake.specs).toHaveLength(0);
+  });
+
+  test("a window without confirm-previews gets an error, not a card, and nothing is rendered", async () => {
+    const fake = editApi((box) => box);
+    fake.api.features = ["confirm", "confirm-edit"];
+    let rendered = 0;
+    setRunner(async () => ({ code: 0, out: PAGES, err: `${++rendered}` }));
+    await expect(run(fake.api, await draft())).rejects.toThrow(
+      /cannot draw previews \(no confirm-previews\)[\s\S]*call odi_releasenote_confirm again/,
+    );
+    expect(fake.specs).toHaveLength(0);
+    expect(rendered).toBe(0);
   });
 
   test("a missing file in the folder is an error", async () => {
