@@ -333,11 +333,13 @@ describe("odi_releasenote_confirm", () => {
 
   test("a failing render shows no plain card either, and a missing command names odi-189", async () => {
     const fake = plainApi(true);
-    setRunner(async () => ({ code: 3, out: "", err: "boom" }));
+    const inCheckout = (code: number, err: string) => async (_cwd: string, args: string[]) =>
+      args[0] === "rev-parse" ? { code: 0, out: "/odi", err: "" } : { code, out: "", err };
+    setRunner(inCheckout(3, "boom"));
     await expect(run(fake.api, await draft())).rejects.toThrow(/Exit code: 3\nstderr:\nboom/);
-    setRunner(async () => ({ code: 127, out: "", err: "bin/release-note-preview: not found" }));
+    setRunner(inCheckout(20, "bin/release-note-preview: not found"));
     await expect(run(fake.api, await draft())).rejects.toThrow(
-      "bin/release-note-preview is not in that ODI",
+      "bin/release-note-preview is not in the ODI checkout /odi",
     );
     expect(fake.specs).toHaveLength(0);
   });

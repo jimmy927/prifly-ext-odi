@@ -30,6 +30,7 @@ const PRINT = [
 
 /** Render in a throwaway folder on the checkout's machine and print each page under a marker line. */
 const SCRIPT = [
+  '[ -f bin/release-note-preview ] || { echo "bin/release-note-preview: not found" >&2; exit 20; }',
   "out=$(mktemp -d) || exit 1",
   'bin/release-note-preview "$1" "$out" >/dev/null || { code=$?; rm -rf "$out"; exit $code; }',
   ...PRINT,
@@ -41,12 +42,14 @@ const IMAGE = "ghcr.io/artemisrec/odi";
 /**
  * Render a Windows checkout in ODI's CI image, from the WSL distro where ODI's
  * stack runs. $1 the checkout as that distro sees it (/mnt/c/...), $2 the note
- * folder relative to it, $3 the branch's image tag ("" for a detached HEAD).
+ * folder relative to it, $3 the branch's image tag ("" for a detached HEAD),
+ * $4 the note folder as that distro sees it when it is outside the checkout
+ * ("" when inside; it is mounted read-only at /note).
  * Every refusal is one stderr line saying why, and the renderer's own stderr
  * passes through whole; registry calls use the stack's own config (the Windows one names a credential helper that fails here).
  */
 const DOCKER_SCRIPT = [
-  `root=$1; note=$2; tag=$3; img=${IMAGE}; cfg="$HOME/.local/share/odi/docker"`,
+  `root=$1; note=$2; tag=$3; ext=$4; img=${IMAGE}; cfg="$HOME/.local/share/odi/docker"`,
   'hint="docker --config $cfg login ghcr.io -u <user> --password-stdin (run scripts/ghcr_login.py through prifly\'s vault entry ghcr-read)"',
   '[ -f "$root/bin/release-note-preview" ] || { echo "bin/release-note-preview: not found" >&2; exit 20; }',
   'command -v docker >/dev/null 2>&1 || { echo "Docker Desktop is not running (its WSL integration provides docker); start it" >&2; exit 21; }',
@@ -78,7 +81,8 @@ const DOCKER_SCRIPT = [
   // at /code/node_modules: the image's CI-matched set wins, as in the live-verified run.
   'mods=/node_modules; [ -d "$root/node_modules" ] && mods=/code/node_modules',
   "out=$(mktemp -d) || exit 1",
-  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=$mods -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "/code/$note" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | grep -v -e "^Run \'docker" -e "^Usage:" >&2; exit $code; }',
+  'arg="/code/$note"; [ -n "$ext" ] && arg=/note',
+  'e=$(docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/code:ro" ${ext:+-v "$ext:/note:ro"} -v "$bun:/usr/local/bin/bun:ro" --mount type=volume,src=odi-preview-modules-$id,dst=$mods -v "$out:/out" -w /code --entrypoint python "$img:$tag" bin/release-note-preview "$arg" /out 2>&1 >/dev/null) || { code=$?; rm -rf "$out"; [ $code -eq 127 ] && code=25; printf %s "$e" | grep -v \'^[[:space:]]*$\' | grep -v \'^Bun v\' | grep -v -e "^Run \'docker" -e "^Usage:" >&2; exit $code; }',
   // Old images' volumes are big; keep only this image's.
   `docker volume ls -q --filter name=odi-preview-modules- | grep -v "$id" | xargs -r docker volume rm >/dev/null 2>&1 || true`,
   ...PRINT,
@@ -137,9 +141,9 @@ export function parsePages(out: string): Preview[] | null {
 }
 
 /** The one-line reason for a failed run: the last non-empty stderr line, the error itself (warnings come first). */
-export function why(code: number, err: string): string {
-  if (code === 127 || /bin\/release-note-preview: (no such file|not found)/i.test(err))
-    return "bin/release-note-preview is not in that ODI checkout (odi-189 is not on its branch yet)";
+export function why(code: number, err: string, checkout: string | null = null): string {
+  if (/bin\/release-note-preview: (no such file|not found)/i.test(err))
+    return `bin/release-note-preview is not in the ODI checkout ${checkout ?? "that renders it"} (odi-189 is not on its branch yet)`;
   return (
     err
       .split("\n")
@@ -161,19 +165,45 @@ function relativeTo(top: string, folder: string): string | null {
   return path.toLowerCase().startsWith(base.toLowerCase()) ? path.slice(base.length) : null;
 }
 
-/** Render a Windows checkout's note in ODI's CI image on the WSL distro. */
-async function renderInDocker(folder: string): Promise<Rendered> {
-  const top = await git.topLevel(folder, null);
-  if (top === null) return failed(`${folder} is not in a git checkout`, "", null);
-  const note = relativeTo(top, folder);
-  if (note === null) return failed(`${folder} is not inside its checkout ${top}`, "", null);
+/**
+ * The checkout to render in and the note's place in it: the folder's own
+ * checkout, else (a scratchpad draft) the session's Windows `checkout` with the
+ * folder as `ext`, to mount beside it as the distro sees it.
+ */
+async function dockerTarget(
+  folder: string,
+  checkout: string | null,
+): Promise<{ top: string; note: string; ext: string } | Rendered> {
+  const own = await git.topLevel(folder, null);
+  const note = own === null ? null : relativeTo(own, folder);
+  if (own !== null && note !== null) return { top: own, note, ext: "" };
+  const session = checkout !== null && /^[A-Za-z]:[\\/]/.test(checkout) ? checkout : null;
+  const top = session === null ? null : await git.topLevel(session, null);
+  if (top === null)
+    return failed(
+      `${folder} is not in a git checkout${session === null ? "" : `, and the session's ODI checkout ${session} is not one either`}`,
+      "",
+      null,
+    );
+  return { top, note: "", ext: wslPath(folder) };
+}
+
+/**
+ * Render a note in a Windows checkout in ODI's CI image on the WSL distro. A
+ * folder outside any checkout (a scratchpad draft) renders with the session's
+ * `checkout`, the folder mounted read-only beside it.
+ */
+async function renderInDocker(folder: string, checkout: string | null): Promise<Rendered> {
+  const target = await dockerTarget(folder, checkout);
+  if (!("top" in target)) return target;
+  const { top, note, ext } = target;
   const branch = await git.branchName(top, null);
   const tag = branch === null ? "" : branchImageTag(branch);
   const root = wslPath(top);
   const ran = await git
     // Run from /tmp, not the checkout: a Windows worktree's .git file names a C:/ path that WSL's git cannot open.
     // The script uses only its arguments, so where it starts does not matter.
-    .shell("/tmp", DOCKER_SCRIPT, [root, note, tag], previewMachine, DOCKER_TIMEOUT_MS)
+    .shell("/tmp", DOCKER_SCRIPT, [root, note, tag, ext], previewMachine, DOCKER_TIMEOUT_MS)
     .catch((caught: unknown) => ({ code: -1, out: "", err: String(caught) }));
   if (ran.code === 0) return finish(ran.out, ran.err);
   if (ran.code === -1)
@@ -184,11 +214,11 @@ async function renderInDocker(folder: string): Promise<Rendered> {
     );
   if (ran.code === 128)
     return failed(
-      `git could not run the script on ${previewMachine}: ${why(ran.code, ran.err)}`,
+      `git could not run the script on ${previewMachine}: ${why(ran.code, ran.err, top)}`,
       ran.err,
       ran.code,
     );
-  return failed(why(ran.code, ran.err), ran.err, ran.code);
+  return failed(why(ran.code, ran.err, top), ran.err, ran.code);
 }
 
 function finish(out: string, err: string): Rendered {
@@ -203,14 +233,39 @@ function finish(out: string, err: string): Rendered {
  * whole stderr and exit code.
  * A Windows checkout on this host renders in ODI's CI image through WSL's
  * docker (its Python has no Django); a WSL share path or a checkout on
- * another machine runs its own bin/release-note-preview.
+ * another machine runs its own bin/release-note-preview. A folder outside any
+ * checkout (drafted in a session's scratchpad) renders with `checkout`, the
+ * calling session's own ODI checkout.
  */
-export async function renderPreviews(folder: string, machine: string | null): Promise<Rendered> {
+export async function renderPreviews(
+  folder: string,
+  machine: string | null,
+  checkout: string | null = null,
+): Promise<Rendered> {
   const at = locate(folder, machine);
   try {
-    if (at.machine === null && /^[A-Za-z]:[\\/]/.test(at.dir)) return await renderInDocker(at.dir);
-    const { code, out, err } = await git.shell(at.dir, SCRIPT, [at.dir], at.machine);
-    if (code !== 0) return failed(why(code, err), err, code);
+    if (at.machine === null && /^[A-Za-z]:[\\/]/.test(at.dir))
+      return await renderInDocker(at.dir, checkout);
+    let top = await git.topLevel(at.dir, at.machine);
+    let cwd = at.dir;
+    if (top === null) {
+      if (checkout === null)
+        return failed(
+          `${folder} is not in a git checkout and the calling session has no ODI checkout to render it with`,
+          "",
+          null,
+        );
+      const home = locate(checkout, machine);
+      if (home.machine !== at.machine)
+        return failed(
+          `${folder} is on ${at.machine ?? "this host"} but the session's ODI checkout ${checkout} is on ${home.machine ?? "this host"}`,
+          "",
+          null,
+        );
+      cwd = top = home.dir;
+    }
+    const { code, out, err } = await git.shell(cwd, SCRIPT, [at.dir], at.machine);
+    if (code !== 0) return failed(why(code, err, top), err, code);
     return finish(out, err);
   } catch (caught) {
     return failed(String(caught), String(caught), null);

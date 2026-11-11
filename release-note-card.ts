@@ -333,13 +333,14 @@ async function viewOf(
   api: NoteCardApi,
   folder: string,
   machine: string | null,
+  checkout: string | null,
   summary: string,
 ): Promise<View> {
   if (!(api.features ?? []).includes("confirm-previews"))
     throw new Error(
       "Not done: this prifly window cannot draw previews (no confirm-previews), so no card was shown and the reader has seen nothing. Use a prifly window that has it, then call odi_releasenote_confirm again. Post nothing.",
     );
-  const rendered = await renderPreviews(folder, machine);
+  const rendered = await renderPreviews(folder, machine, checkout);
   if ("failed" in rendered) throw failureError(rendered.failed);
   return { summary, previews: rendered.previews };
 }
@@ -372,12 +373,13 @@ async function editLoop(
   api: NoteCardApi,
   place: Place,
   machine: string | null,
+  checkout: string | null,
   original: NoteFiles,
   form: boolean,
 ): Promise<{ current: NoteFiles; approved: boolean }> {
   const folder = place.shown;
   let current = original;
-  let view = await viewOf(api, folder, machine, SUMMARY);
+  let view = await viewOf(api, folder, machine, checkout, SUMMARY);
   for (;;) {
     let result: NoteFiles;
     let shown: NoteFiles;
@@ -404,7 +406,7 @@ async function editLoop(
       current[name] = result[name];
     }
     // A failed re-render ends the loop with its error: the edited note is not shown as text.
-    view = await viewOf(api, folder, machine, EDITED_SUMMARY);
+    view = await viewOf(api, folder, machine, checkout, EDITED_SUMMARY);
   }
 }
 
@@ -412,6 +414,7 @@ async function confirmNote(
   api: NoteCardApi,
   place: Place,
   machine: string | null,
+  checkout: string | null,
 ): Promise<string> {
   const folder = place.shown;
   const features = api.features ?? [];
@@ -424,11 +427,14 @@ async function confirmNote(
   const original = await place.read();
   if (!edit) {
     // No editable box: nothing can have changed, so the files are left byte for byte.
-    const view = { ...(await viewOf(api, folder, machine, SUMMARY)), contentLabel: "Text" };
+    const view = {
+      ...(await viewOf(api, folder, machine, checkout, SUMMARY)),
+      contentLabel: "Text",
+    };
     const approved = (await api.confirm?.(noteSpec(folder, original, view))) === true;
     return answerOf(original, original, approved);
   }
-  const done = await editLoop(api, place, machine, original, form);
+  const done = await editLoop(api, place, machine, checkout, original, form);
   return answerOf(original, done.current, done.approved);
 }
 
@@ -454,8 +460,11 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
         const folder = args["folder"];
         if (typeof folder !== "string" || folder === "")
           throw new Error("folder is the absolute path of the <date>-<slug> draft folder.");
-        const machine = api.sessions?.().find((one) => one.id === ctx.session)?.machine ?? null;
-        return confirmNote(api, placeOf(folder, machine), machine);
+        const session = api.sessions?.().find((one) => one.id === ctx.session);
+        const machine = session?.machine ?? null;
+        // A note drafted in the scratchpad is outside every checkout: the session's own renders it.
+        const checkout = session?.cwd ? session.cwd : null;
+        return confirmNote(api, placeOf(folder, machine), machine, checkout);
       },
     },
   ];

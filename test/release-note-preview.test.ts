@@ -46,6 +46,8 @@ let calls: string[][] = [];
 function fakeGit(answer: (n: number) => Ran = () => pages("v1")): void {
   calls = [];
   setRunner(async (_cwd, args) => {
+    // The note folder is in a checkout; only the render itself is recorded.
+    if (args[0] === "rev-parse") return { code: 0, out: "/odi", err: "" };
     // The note files are read and written through the machine's shell too: this "machine" is the temp folder.
     const note = await answerNoteScript(args);
     if (note !== null) return note;
@@ -216,6 +218,7 @@ describe("renderPreviews for a Windows checkout", () => {
       "/mnt/c/Users/jimmy/src/odi.worktrees/odi-42",
       "releasenotes/2026-11-09-foo",
       "feature-odi-42-x",
+      "",
     ]);
     const script = call?.args[1] ?? "";
     expect(script).toContain("docker --config");
@@ -248,7 +251,7 @@ describe("renderPreviews for a Windows checkout", () => {
   test("a detached HEAD sends an empty tag (the script uses master)", async () => {
     const seen = windowsGit(pages("d"), null);
     await renderPreviews(FOLDER, null);
-    expect(shellCall(seen)?.args.at(-1)).toBe("");
+    expect(shellCall(seen)?.args.at(-2)).toBe("");
   });
 
   test("a configured preview machine is used", async () => {
@@ -285,8 +288,7 @@ describe("renderPreviews failures and routing", () => {
     const missing = "bin/release-note-preview: not found";
     expect(await failure({ code: 20, out: "", err: missing })).toEqual({
       failed: {
-        reason:
-          "bin/release-note-preview is not in that ODI checkout (odi-189 is not on its branch yet)",
+        reason: `bin/release-note-preview is not in the ODI checkout ${TOP} (odi-189 is not on its branch yet)`,
         stderr: missing,
         code: 20,
       },
@@ -472,6 +474,7 @@ describe("renderPreviews edge cases", () => {
   test("a WSL share path and a checkout on a WSL machine keep the old script", async () => {
     const seen: Call[] = [];
     setRunner(async (cwd, args, machine) => {
+      if (args[0] === "rev-parse") return { code: 0, out: "/home/j/odi", err: "" };
       seen.push({ cwd, args, machine });
       return pages("w");
     });
