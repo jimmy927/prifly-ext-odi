@@ -42,6 +42,8 @@ function machineAt(root: string, calls: Call[] = []): void {
   git.setRunner(async (cwd, args, machine) => {
     const alias = args[1] ?? "";
     // The previews are not what these tests are about: answer the render, count only the note's own calls.
+    // The note folder counts as inside a checkout, so the render runs in it.
+    if (args[0] === "rev-parse") return { code: 0, out: "/odi", err: "" };
     if (alias.includes("bin/release-note-preview")) return { code: 0, out: PAGES, err: "" };
     calls.push({ machine, cwd });
     const script = alias.slice(alias.indexOf("{ ") + 2, alias.lastIndexOf("\n}; f"));
