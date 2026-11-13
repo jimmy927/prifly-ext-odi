@@ -29,6 +29,10 @@ const read = (folder: string, name: string) => readFile(join(folder, name), "utf
 
 type Call = { machine: string | null | undefined; cwd: string };
 
+const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
+/** What the preview script prints: the six pages. */
+const PAGES = NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${name}</p>`).join("");
+
 /** Run the real scripts with sh, over a local folder standing in for the machine's /home folder. */
 function machineAt(root: string, calls: Call[] = []): void {
   const toSh = (arg: string) =>
@@ -36,8 +40,12 @@ function machineAt(root: string, calls: Call[] = []): void {
       ? root.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1") + arg.slice(HOME.length)
       : arg;
   git.setRunner(async (cwd, args, machine) => {
-    calls.push({ machine, cwd });
     const alias = args[1] ?? "";
+    // The previews are not what these tests are about: answer the render, count only the note's own calls.
+    // The note folder counts as inside a checkout, so the render runs in it.
+    if (args[0] === "rev-parse") return { code: 0, out: "/odi", err: "" };
+    if (alias.includes("bin/release-note-preview")) return { code: 0, out: PAGES, err: "" };
+    calls.push({ machine, cwd });
     const script = alias.slice(alias.indexOf("{ ") + 2, alias.lastIndexOf("\n}; f"));
     const child = Bun.spawn(
       ["sh", "-c", `f() { ${script}\n}; f "$@"`, "sh", ...args.slice(3).map(toSh)],
@@ -57,7 +65,7 @@ function windowOn(machine: string | null, edit: (box: string) => string) {
   const specs: ConfirmSpec[] = [];
   const api: NoteCardApi = {
     sessions: () => [{ id: "s1", title: "", cwd: "", state: "", machine }],
-    features: ["confirm", "confirm-edit"],
+    features: ["confirm", "confirm-edit", "confirm-previews"],
     confirmEdit: async (spec) => {
       specs.push(spec);
       return edit(spec.content);

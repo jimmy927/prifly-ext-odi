@@ -1,18 +1,23 @@
 /**
  * The MCP tool `odi_releasenote_confirm`: a session that has drafted an ODI
- * release note (a `releasenotes/<date>-<slug>/` folder with en.md, sv.md and
+ * release note (a `<date>-<slug>` draft folder with en.md, sv.md and
  * release.json) shows it to the reader on prifly's confirm card before
- * anything lands. The three files sit in one editable box; Confirm approves
- * them as they are or as the reader edited them (the edit is written back to
- * the folder), and feedback or Cancel sends the session back to revise.
+ * it is posted to prod (nothing about the note is committed). Where the window has "confirm-form", the files are edited in a
+ * form (the two texts, and release.json's fields as labelled fields and
+ * dropdowns); otherwise the three files sit in one editable box. Confirm
+ * approves them as they are or as the reader edited them (the edit is written
+ * back to the folder), and feedback or Cancel sends the session back to revise.
  */
 
 import { basename, join, resolve } from "node:path";
 import * as git from "./git";
-import type { ConfirmSpec, ExtensionApi, ExtensionTool } from "./prifly-api";
-import { locate, type Preview, renderPreviews } from "./release-note-preview";
+import type { ConfirmFormField, ConfirmSpec, ExtensionApi, ExtensionTool } from "./prifly-api";
+import { type Failure, locate, type Preview, renderPreviews } from "./release-note-preview";
 
-export type NoteCardApi = Pick<ExtensionApi, "features" | "confirm" | "confirmEdit"> &
+export type NoteCardApi = Pick<
+  ExtensionApi,
+  "features" | "confirm" | "confirmEdit" | "confirmForm"
+> &
   Partial<Pick<ExtensionApi, "sessions">>;
 
 const FILES = ["en.md", "sv.md", "release.json"] as const;
@@ -163,14 +168,13 @@ export function placeOf(folder: string, machine: string | null): Place {
 }
 
 const SUMMARY =
-  "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.";
+  "Approve this release note. Once posted and its commit is deployed, product management or sales review and approve it in Artemis before customers see it.";
 const EDITED_SUMMARY = "You edited the note — check how it looks now.";
 
-/** What the card shows besides the files: the rendered pages, or why there are none. */
+/** What the card shows besides the files: the rendered pages. */
 export type View = {
   summary?: string;
   previews?: Preview[];
-  unavailable?: string;
   /** The content tab's label; "Edit text" unless the box cannot be edited. */
   contentLabel?: string;
 };
@@ -190,50 +194,165 @@ export function noteSpec(
     `Level: ${String(json["level"])}`,
     `Picture: ${picture}`,
   ];
-  if (view.unavailable !== undefined) details.push(`Previews unavailable: ${view.unavailable}`);
   const shown =
     view.previews === undefined
       ? {}
       : { previews: view.previews, contentLabel: view.contentLabel ?? "Edit text" };
   return {
     title: `Release note: ${basename(folder)}`,
-    // The reason is in the summary too: Details is closed, and the reader should know before approving.
-    summary:
-      view.unavailable === undefined
-        ? (view.summary ?? SUMMARY)
-        : `${view.summary ?? SUMMARY}\n\nPreviews unavailable: ${view.unavailable}`,
+    summary: view.summary ?? SUMMARY,
     content: noteBox(files),
     details: details.join("\n"),
     ...shown,
   };
 }
 
-/** Render the note for the card, or say why not; never fails. */
+const text = (value: unknown): string =>
+  typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
+
+/** The form for a drafted note: the two texts, then release.json's fields (rules: the releasenotes skill). */
+export function noteForm(files: NoteFiles): ConfirmFormField[] {
+  const json = checkJson(files["release.json"]);
+  const value = (key: string) => text(json[key]);
+  return [
+    { key: "en.md", label: "English text", kind: "textarea", value: files["en.md"] },
+    { key: "sv.md", label: "Swedish text", kind: "textarea", value: files["sv.md"] },
+    {
+      key: "summary_en",
+      label: "Summary (English)",
+      kind: "textarea",
+      value: value("summary_en"),
+      required: true,
+      hint: "Exactly one sentence: the line the news email shows for the note.",
+    },
+    {
+      key: "summary_sv",
+      label: "Summary (Swedish)",
+      kind: "textarea",
+      value: value("summary_sv"),
+      required: true,
+    },
+    {
+      key: "audience",
+      label: "Audience",
+      kind: "choice",
+      value: value("audience"),
+      required: true,
+      options: [
+        { value: "all", label: "All users (customers see it once staff approve it)" },
+        { value: "staff", label: "Staff only" },
+      ],
+    },
+    {
+      key: "level",
+      label: "Level",
+      kind: "choice",
+      value: value("level"),
+      required: true,
+      options: [
+        { value: "small", label: "Small: a tweak" },
+        { value: "medium", label: "Medium: a visible improvement" },
+        { value: "large", label: "Large: a new screen or workflow" },
+      ],
+    },
+    { key: "date", label: "Release date", kind: "date", value: value("date"), required: true },
+    {
+      key: "ticket",
+      label: "Ticket",
+      kind: "text",
+      value: value("ticket"),
+      hint: "Empty for none",
+    },
+    {
+      key: "picture",
+      label: "Lead picture",
+      kind: "text",
+      value: value("picture"),
+      hint: "The picture's filename in the draft folder; required when the audience is all.",
+    },
+  ];
+}
+
+/** The card with its form; `content` stays the box text for a prifly without "confirm-form". */
+export function formSpec(
+  folder: string,
+  files: NoteFiles,
+  view: View = {},
+): ConfirmSpec & { form: ConfirmFormField[] } {
+  return { ...noteSpec(folder, files, view), form: noteForm(files) };
+}
+
+/**
+ * The files after the reader's form answer, compared with what the form showed:
+ * only a changed field is touched, release.json keeps its other keys and its
+ * key order (a new key goes last), an empty ticket is null and an emptied
+ * picture drops its key.
+ */
+export function applyForm(
+  shown: ConfirmFormField[],
+  answer: Record<string, string>,
+  files: NoteFiles,
+): NoteFiles {
+  const next = { ...files };
+  const json = checkJson(files["release.json"]);
+  let jsonChanged = false;
+  for (const field of shown) {
+    const now = answer[field.key] ?? field.value;
+    if (now === field.value) continue;
+    if (field.key === "en.md" || field.key === "sv.md") {
+      next[field.key] = `${now.replaceAll("\r\n", "\n").replace(/^\n+|\n+$/g, "")}\n`;
+      continue;
+    }
+    jsonChanged = true;
+    if (field.key === "ticket" && now === "") json[field.key] = null;
+    else if (field.key === "picture" && now === "") delete json[field.key];
+    else json[field.key] = now;
+  }
+  if (jsonChanged) {
+    next["release.json"] = `${JSON.stringify(json, null, 2)}\n`;
+    checkJson(next["release.json"]);
+  }
+  return next;
+}
+
+const FIX_AND_CALL_AGAIN = "Fix the cause, then call odi_releasenote_confirm again. Post nothing.";
+
+/** The error for a render that failed: the reason, the exit code where there is one, and the whole stderr. */
+function failureError({ reason, stderr, code }: Failure): Error {
+  const lines = [
+    `Not done: the previews could not be rendered, so no card was shown and the reader has seen nothing (${reason}).`,
+  ];
+  if (code !== null) lines.push(`Exit code: ${code}`);
+  lines.push(`stderr:\n${stderr.trim() === "" ? "(empty)" : stderr.replace(/\n+$/, "")}`);
+  lines.push(FIX_AND_CALL_AGAIN);
+  return new Error(lines.join("\n"));
+}
+
+/** Render the note for the card; throws "Not done: ..." when it cannot be drawn: the reader cannot judge a note they cannot see. */
 async function viewOf(
   api: NoteCardApi,
   folder: string,
   machine: string | null,
+  checkout: string | null,
   summary: string,
 ): Promise<View> {
   if (!(api.features ?? []).includes("confirm-previews"))
-    return {
-      summary,
-      unavailable: "this prifly window cannot draw previews (no confirm-previews)",
-    };
-  const rendered = await renderPreviews(folder, machine);
-  return "previews" in rendered
-    ? { summary, previews: rendered.previews }
-    : { summary, unavailable: rendered.unavailable };
+    throw new Error(
+      "Not done: this prifly window cannot draw previews (no confirm-previews), so no card was shown and the reader has seen nothing. Use a prifly window that has it, then call odi_releasenote_confirm again. Post nothing.",
+    );
+  const rendered = await renderPreviews(folder, machine, checkout);
+  if ("failed" in rendered) throw failureError(rendered.failed);
+  return { summary, previews: rendered.previews };
 }
 
 const changed = (a: NoteFiles, b: NoteFiles): FileName[] =>
   FILES.filter((name) => a[name] !== b[name]);
 
 const declinedAnswer =
-  "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Land nothing.";
+  "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Post nothing.";
 
-/** The answer to the session, with what the reader changed and a missing preview stated. */
-function answerOf(original: NoteFiles, current: NoteFiles, view: View, approved: boolean): string {
+/** The answer to the session, with what the reader changed. */
+function answerOf(original: NoteFiles, current: NoteFiles, approved: boolean): string {
   const edited = changed(original, current);
   const lines = [approved ? "The reader approved the release note." : declinedAnswer];
   if (edited.length > 0) {
@@ -243,10 +362,8 @@ function answerOf(original: NoteFiles, current: NoteFiles, view: View, approved:
     );
   }
   if (approved)
-    lines.push(edited.length > 0 ? "Commit exactly these files." : "Commit the files as they are.");
-  if (view.unavailable !== undefined)
     lines.push(
-      `Previews unavailable: ${view.unavailable}. The reader saw only the text, not how customers will see the note; tell them.`,
+      `${edited.length > 0 ? "Post exactly these files" : "Post the files as they are"}: python manage.py post_release_note <folder> --commit <the sha of your landed commit on master the note describes> (leave --commit out only when the change is already live). Commit nothing; the note lives on prod, not in git.`,
     );
   return lines.join("\n");
 }
@@ -256,29 +373,40 @@ async function editLoop(
   api: NoteCardApi,
   place: Place,
   machine: string | null,
+  checkout: string | null,
   original: NoteFiles,
-): Promise<{ current: NoteFiles; view: View; approved: boolean }> {
+  form: boolean,
+): Promise<{ current: NoteFiles; approved: boolean }> {
   const folder = place.shown;
   let current = original;
-  let view = await viewOf(api, folder, machine, SUMMARY);
-  const previewed = view.previews !== undefined;
+  let view = await viewOf(api, folder, machine, checkout, SUMMARY);
   for (;;) {
-    const spec = noteSpec(folder, current, view);
-    const answer = await api.confirmEdit?.(spec);
-    if (answer === null || answer === undefined) return { current, view, approved: false };
-    const result = parseBox(answer);
-    checkJson(result["release.json"]);
-    // Compare against what the box showed, so trailing newlines alone are not an edit.
-    const edited = changed(parseBox(spec.content), result);
-    if (edited.length === 0) return { current, view, approved: true };
+    let result: NoteFiles;
+    let shown: NoteFiles;
+    if (form) {
+      const spec = formSpec(folder, current, view);
+      const answer = await api.confirmForm?.(spec);
+      if (answer === null || answer === undefined) return { current, approved: false };
+      shown = current;
+      result = applyForm(spec.form, answer, current);
+    } else {
+      const spec = noteSpec(folder, current, view);
+      const answer = await api.confirmEdit?.(spec);
+      if (answer === null || answer === undefined) return { current, approved: false };
+      result = parseBox(answer);
+      checkJson(result["release.json"]);
+      // Compare against what the box showed, so trailing newlines alone are not an edit.
+      shown = parseBox(spec.content);
+    }
+    const edited = changed(shown, result);
+    if (edited.length === 0) return { current, approved: true };
     current = { ...current };
     for (const name of edited) {
       await place.write(name, result[name]);
       current[name] = result[name];
     }
-    // Without previews there is nothing to look at again: the edit is the approval.
-    if (!previewed) return { current, view, approved: true };
-    view = await viewOf(api, folder, machine, EDITED_SUMMARY);
+    // A failed re-render ends the loop with its error: the edited note is not shown as text.
+    view = await viewOf(api, folder, machine, checkout, EDITED_SUMMARY);
   }
 }
 
@@ -286,39 +414,44 @@ async function confirmNote(
   api: NoteCardApi,
   place: Place,
   machine: string | null,
+  checkout: string | null,
 ): Promise<string> {
   const folder = place.shown;
   const features = api.features ?? [];
-  const edit = api.confirmEdit !== undefined && features.includes("confirm-edit");
+  const form = api.confirmForm !== undefined && features.includes("confirm-form");
+  const edit = form || (api.confirmEdit !== undefined && features.includes("confirm-edit"));
   if (!edit && (api.confirm === undefined || !features.includes("confirm")))
     throw new Error(
-      "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may land unconfirmed.",
+      "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may be posted unconfirmed.",
     );
   const original = await place.read();
   if (!edit) {
     // No editable box: nothing can have changed, so the files are left byte for byte.
-    const view = { ...(await viewOf(api, folder, machine, SUMMARY)), contentLabel: "Text" };
+    const view = {
+      ...(await viewOf(api, folder, machine, checkout, SUMMARY)),
+      contentLabel: "Text",
+    };
     const approved = (await api.confirm?.(noteSpec(folder, original, view))) === true;
-    return answerOf(original, original, view, approved);
+    return answerOf(original, original, approved);
   }
-  const done = await editLoop(api, place, machine, original);
-  return answerOf(original, done.current, done.view, done.approved);
+  const done = await editLoop(api, place, machine, checkout, original, form);
+  return answerOf(original, done.current, done.approved);
 }
 
-/** The tool; the session drafts the folder first and calls it before landing. */
+/** The tool; the session drafts the folder in its scratchpad and calls it before posting it to prod. */
 export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
   return [
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE landing it. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish) when this prifly and the ODI checkout can draw it, and en.md, sv.md and release.json in an editable box; they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. The answer says if previews were unavailable and why: tell the reader. Land the note only after the answer says the reader approved it.",
+        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish), and en.md and sv.md as editable texts with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows all three files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. Post the note (post_release_note) only after the answer says the reader approved it; commit nothing.",
       inputSchema: {
         type: "object",
         properties: {
           folder: {
             type: "string",
             description:
-              "Absolute path of the drafted releasenotes/<YYYY-MM-DD>-<slug>/ folder in your worktree or checkout.",
+              "Absolute path of the drafted <YYYY-MM-DD>-<slug> folder (en.md, sv.md, release.json, pictures) in your scratchpad.",
           },
         },
         required: ["folder"],
@@ -326,9 +459,12 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
       async call(args, ctx) {
         const folder = args["folder"];
         if (typeof folder !== "string" || folder === "")
-          throw new Error("folder is the absolute path of the releasenotes/<date>-<slug>/ folder.");
-        const machine = api.sessions?.().find((one) => one.id === ctx.session)?.machine ?? null;
-        return confirmNote(api, placeOf(folder, machine), machine);
+          throw new Error("folder is the absolute path of the <date>-<slug> draft folder.");
+        const session = api.sessions?.().find((one) => one.id === ctx.session);
+        const machine = session?.machine ?? null;
+        // A note drafted in the scratchpad is outside every checkout: the session's own renders it.
+        const checkout = session?.cwd ? session.cwd : null;
+        return confirmNote(api, placeOf(folder, machine), machine, checkout);
       },
     },
   ];

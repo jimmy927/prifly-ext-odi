@@ -11,15 +11,10 @@ afterEach(() => git.setRunner(null));
 describe("needsReleaseNote", () => {
   test("a customer-visible component without a note needs one", () =>
     expect(needsReleaseNote(["frontend/components/x.tsx"])).toBe(true));
-  test("a releasenotes folder in the same change means it has one", () =>
-    expect(
-      needsReleaseNote([
-        "frontend/components/x.tsx",
-        "releasenotes/2026-11-08-x/en.md",
-        "releasenotes/2026-11-08-x/sv.md",
-        "releasenotes/2026-11-08-x/release.json",
-      ]),
-    ).toBe(false));
+  test("a releasenotes path in the change no longer excuses it: notes live on prod", () =>
+    expect(needsReleaseNote(["frontend/components/x.tsx", "releasenotes/2026-11-08-x/en.md"])).toBe(
+      true,
+    ));
   test("tests and the mockup are not customer-visible", () => {
     expect(needsReleaseNote(["frontend/components/x.test.tsx"])).toBe(false);
     expect(needsReleaseNote(["frontend/components/x.test.ts"])).toBe(false);
@@ -94,7 +89,7 @@ describe("nudgeReleaseNotes", () => {
     expect(w.prompts[0]?.text).toContain("aaaaaaa subject a");
     expect(w.prompts[0]?.text).toContain(".claude/skills/releasenotes/SKILL.md");
     expect(w.prompts[0]?.text).toContain("odi_releasenote_confirm");
-    expect(w.prompts[0]?.text).toContain("only after the reader approved");
+    expect(w.prompts[0]?.text).toContain("After the reader approved");
     expect(w.prompts[0]?.text).toContain("The developer approves the note on the card");
     expect(w.prompts[0]?.text).toContain(
       "product management or sales edit and approve it in the release notes staff review in Artemis",
@@ -110,11 +105,13 @@ describe("nudgeReleaseNotes", () => {
     expect(w.prompts[0]?.text).toContain("aaaaaaa");
     expect(w.prompts[0]?.text).toContain("ccccccc");
   });
-  test("a group that also adds a releasenotes folder gets none", async () => {
-    fakeGit({ [A]: ["frontend/components/x.tsx", "releasenotes/2026-11-08-x/en.md"] });
+  test("the notice says to post from the scratchpad and commit nothing", async () => {
+    fakeGit({ [A]: ["frontend/components/x.tsx"] });
     const w = world();
     await run(w, [group(A)]);
-    expect(w.prompts).toHaveLength(0);
+    expect(w.prompts[0]?.text).toContain("post_release_note");
+    expect(w.prompts[0]?.text).toContain("Commit nothing");
+    expect(w.prompts[0]?.text).not.toContain("no release note came with it");
   });
   test("a tests-only group gets none", async () => {
     fakeGit({ [A]: ["frontend/components/x.test.tsx"] });

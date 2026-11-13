@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
+import { setRunner } from "../git";
+import type { ConfirmFormField, ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, noteSpec, parseBox, releaseNoteTools } from "../release-note-card";
 
 const JSON_TEXT = `${JSON.stringify(
@@ -29,6 +30,13 @@ async function draft(): Promise<string> {
 
 const read = (folder: string, name: string) => readFile(join(folder, name), "utf8");
 
+const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
+/** The renderer's output: the six pages. The card needs them; these tests are about the box. */
+const PAGES = NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${name}</p>`).join("");
+
+beforeEach(() => setRunner(async () => ({ code: 0, out: PAGES, err: "" })));
+afterEach(() => setRunner(null));
+
 type Fake = { api: NoteCardApi; specs: ConfirmSpec[] };
 
 /** A window with confirm-edit answering `edit(box)`, or with plain confirm answering `ok`. */
@@ -37,7 +45,7 @@ function editApi(edit: (box: string) => string | null): Fake {
   return {
     specs,
     api: {
-      features: ["confirm", "confirm-edit"],
+      features: ["confirm", "confirm-edit", "confirm-previews"],
       confirmEdit: async (spec) => {
         specs.push(spec);
         return edit(spec.content);
@@ -51,7 +59,7 @@ function plainApi(ok: boolean): Fake {
   return {
     specs,
     api: {
-      features: ["confirm"],
+      features: ["confirm", "confirm-previews"],
       confirm: async (spec) => {
         specs.push(spec);
         return ok;
@@ -65,6 +73,151 @@ async function run(api: NoteCardApi, folder: string): Promise<string> {
   return (await tool?.call({ folder }, {} as ExtensionToolContext)) ?? "";
 }
 
+const FORM_JSON = {
+  audience: "all",
+  level: "medium",
+  date: "2026-11-08",
+  ticket: null,
+  extra: { keep: true },
+  summary_en: "Votes show on the role card",
+  summary_sv: "Röster visas på rollkortet",
+  picture: "votes.png",
+};
+
+async function formDraft(): Promise<string> {
+  const folder = await draft();
+  await writeFile(join(folder, "release.json"), `${JSON.stringify(FORM_JSON, null, 2)}\n`);
+  return folder;
+}
+
+type FormFake = { api: NoteCardApi; specs: (ConfirmSpec & { form: ConfirmFormField[] })[] };
+
+/** A window with confirm-form answering `answer(values)`; confirmEdit must stay unused. */
+function formApi(
+  answer: (values: Record<string, string>) => Record<string, string> | null,
+): FormFake {
+  const specs: FormFake["specs"] = [];
+  return {
+    specs,
+    api: {
+      features: ["confirm", "confirm-edit", "confirm-form", "confirm-previews"],
+      confirmEdit: async () => {
+        throw new Error("confirmEdit must not be used");
+      },
+      confirmForm: async (spec) => {
+        specs.push(spec);
+        return answer(Object.fromEntries(spec.form.map((field) => [field.key, field.value])));
+      },
+    },
+  };
+}
+
+describe("odi_releasenote_confirm form", () => {
+  test("the form shows the fields with kinds, options, required and the file's values", async () => {
+    const folder = await formDraft();
+    const fake = formApi((values) => values);
+    await run(fake.api, folder);
+    const spec = fake.specs[0];
+    expect(spec?.form.map((f) => [f.key, f.kind ?? "text", f.required ?? false])).toEqual([
+      ["en.md", "textarea", false],
+      ["sv.md", "textarea", false],
+      ["summary_en", "textarea", true],
+      ["summary_sv", "textarea", true],
+      ["audience", "choice", true],
+      ["level", "choice", true],
+      ["date", "date", true],
+      ["ticket", "text", false],
+      ["picture", "text", false],
+    ]);
+    const field = (key: string) => spec?.form.find((f) => f.key === key);
+    expect(field("en.md")?.label).toBe("English text");
+    expect(field("sv.md")?.label).toBe("Swedish text");
+    expect(field("audience")?.options?.map((o) => o.value)).toEqual(["all", "staff"]);
+    expect(field("level")?.options?.map((o) => o.value)).toEqual(["small", "medium", "large"]);
+    expect(field("ticket")?.hint).toBe("Empty for none");
+    expect(field("picture")?.hint).toContain("audience is all");
+    expect(spec?.form.map((f) => f.value)).toEqual([
+      EN,
+      SV,
+      "Votes show on the role card",
+      "Röster visas på rollkortet",
+      "all",
+      "medium",
+      "2026-11-08",
+      "",
+      "votes.png",
+    ]);
+    // The box text stays for a prifly without confirm-form.
+    expect(spec?.content).toContain("=== release.json ===");
+  });
+
+  test("an unchanged form is an approval writing nothing", async () => {
+    const folder = await formDraft();
+    const before = await read(folder, "release.json");
+    const answer = await run(formApi((values) => values).api, folder);
+    expect(answer).toContain("The reader approved the release note");
+    expect(answer).toContain("Post the files as they are");
+    expect(answer).toContain("post_release_note");
+    expect(await read(folder, "release.json")).toBe(before);
+    expect(await read(folder, "en.md")).toBe(EN);
+  });
+
+  test("a changed field rebuilds release.json keeping unknown keys, order and null ticket", async () => {
+    const folder = await formDraft();
+    const fake = formApi((values) =>
+      values["level"] === "medium" ? { ...values, level: "large" } : values,
+    );
+    const answer = await run(fake.api, folder);
+    const written = await read(folder, "release.json");
+    expect(JSON.parse(written)).toEqual({ ...FORM_JSON, level: "large" });
+    expect(Object.keys(JSON.parse(written))).toEqual(Object.keys(FORM_JSON));
+    expect(written).toBe(`${JSON.stringify({ ...FORM_JSON, level: "large" }, null, 2)}\n`);
+    expect(await read(folder, "en.md")).toBe(EN);
+    expect(answer).toContain("The reader edited it first (release.json); the files now read:");
+    // The card was shown again with the new value, then approved unchanged.
+    expect(fake.specs).toHaveLength(2);
+    expect(fake.specs[1]?.form.find((f) => f.key === "level")?.value).toBe("large");
+  });
+
+  test("a ticket emptied is null, a ticket typed is kept, a text edit writes only that file", async () => {
+    const folder = await formDraft();
+    await writeFile(
+      join(folder, "release.json"),
+      `${JSON.stringify({ ...FORM_JSON, ticket: "ODI-12" }, null, 2)}\n`,
+    );
+    let first = true;
+    const fake = formApi((values) => {
+      if (!first) return values;
+      first = false;
+      return { ...values, ticket: "", "sv.md": "# Nytt\n\nText\n\n" };
+    });
+    const answer = await run(fake.api, folder);
+    expect(JSON.parse(await read(folder, "release.json")).ticket).toBeNull();
+    expect(await read(folder, "sv.md")).toBe("# Nytt\n\nText\n");
+    expect(await read(folder, "en.md")).toBe(EN);
+    expect(answer).toContain("(sv.md, release.json)");
+  });
+
+  test("cancel on the form is not approval and writes nothing", async () => {
+    const folder = await formDraft();
+    const answer = await run(formApi(() => null).api, folder);
+    expect(answer).toContain("did not approve");
+    expect(await read(folder, "en.md")).toBe(EN);
+  });
+
+  test("without confirm-form it falls back to confirmEdit", async () => {
+    const folder = await formDraft();
+    const fake = editApi((box) => box);
+    fake.api.confirmForm = async () => {
+      throw new Error("confirmForm must not be used");
+    };
+    const answer = await run(fake.api, folder);
+    expect(answer).toContain("The reader approved the release note");
+    expect(fake.specs).toHaveLength(1);
+    expect((fake.specs[0] as ConfirmSpec).form).toBeUndefined();
+  });
+});
+
 describe("odi_releasenote_confirm", () => {
   test("the card shows the three files under markers, with title, summary and details", async () => {
     const folder = await draft();
@@ -72,11 +225,9 @@ describe("odi_releasenote_confirm", () => {
     await run(fake.api, folder);
     const spec = fake.specs[0] as ConfirmSpec & { content: string };
     expect(spec.title).toContain("Release note: 2026-11-08-vote-count-on-role-card-");
-    // This window has no confirm-previews, so the summary also says why there are none.
     expect(spec.summary).toBe(
-      "Approve this release note. Once landed and deployed, product management or sales review and approve it in Artemis before customers see it.\n\nPreviews unavailable: this prifly window cannot draw previews (no confirm-previews)",
+      "Approve this release note. Once posted and its commit is deployed, product management or sales review and approve it in Artemis before customers see it.",
     );
-    expect(spec.details).toContain("Previews unavailable: this prifly window cannot draw previews");
     expect(spec.content).toContain("=== en.md ===\n# Votes on the role card");
     expect(spec.content).toContain("=== sv.md ===\n# Röster");
     expect(spec.content).toContain("=== release.json ===\n{");
@@ -143,7 +294,7 @@ describe("odi_releasenote_confirm", () => {
     const answer = await run(editApi(() => null).api, folder);
     expect(answer).toContain("Not done");
     expect(answer).toContain("did not approve");
-    expect(answer).toContain("Land nothing");
+    expect(answer).toContain("Post nothing");
     expect(await read(folder, "en.md")).toBe(EN);
   });
 
@@ -178,6 +329,31 @@ describe("odi_releasenote_confirm", () => {
     const folder = await draft();
     await expect(run({}, folder)).rejects.toThrow(/cannot show a confirm card/);
     await expect(run({ features: ["confirm-edit"] }, folder)).rejects.toThrow(/cannot show/);
+  });
+
+  test("a failing render shows no plain card either, and a missing command names odi-189", async () => {
+    const fake = plainApi(true);
+    const inCheckout = (code: number, err: string) => async (_cwd: string, args: string[]) =>
+      args[0] === "rev-parse" ? { code: 0, out: "/odi", err: "" } : { code, out: "", err };
+    setRunner(inCheckout(3, "boom"));
+    await expect(run(fake.api, await draft())).rejects.toThrow(/Exit code: 3\nstderr:\nboom/);
+    setRunner(inCheckout(20, "bin/release-note-preview: not found"));
+    await expect(run(fake.api, await draft())).rejects.toThrow(
+      "bin/release-note-preview is not in the ODI checkout /odi",
+    );
+    expect(fake.specs).toHaveLength(0);
+  });
+
+  test("a window without confirm-previews gets an error, not a card, and nothing is rendered", async () => {
+    const fake = editApi((box) => box);
+    fake.api.features = ["confirm", "confirm-edit"];
+    let rendered = 0;
+    setRunner(async () => ({ code: 0, out: PAGES, err: `${++rendered}` }));
+    await expect(run(fake.api, await draft())).rejects.toThrow(
+      /cannot draw previews \(no confirm-previews\)[\s\S]*call odi_releasenote_confirm again/,
+    );
+    expect(fake.specs).toHaveLength(0);
+    expect(rendered).toBe(0);
   });
 
   test("a missing file in the folder is an error", async () => {
