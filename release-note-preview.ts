@@ -2,8 +2,8 @@
  * A drafted release note drawn as customers will see it: the ODI checkout that
  * holds the note folder renders it with `bin/release-note-preview`, and the three
  * self-contained pages come back as preview tabs for the confirm card. Only the
- * English pages are read; any other file the renderer writes (an older one also
- * wrote `.sv.html` twins) is ignored.
+ * English pages are read; any other file the renderer writes (the current one also
+ * writes `.sv.html` twins) is ignored.
  */
 
 import * as git from "./git";

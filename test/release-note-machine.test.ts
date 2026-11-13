@@ -114,15 +114,17 @@ describe("odi_releasenote_confirm on the session's own machine", () => {
 
   test("an edit is written byte for byte, and files not edited stay as they were", async () => {
     const root = await draft();
-    const crlf = "# Röster\r\n\r\nText\r\n";
-    await writeFile(join(root, "sv.md"), crlf); // a stray sv.md: ignored, never rewritten
+    const crlf = JSON_TEXT.replaceAll("\n", "\r\n");
+    await writeFile(join(root, "release.json"), crlf);
+    const stray = "# Röster\r\n";
+    await writeFile(join(root, "sv.md"), stray); // a stray sv.md: ignored, never rewritten
     machineAt(root);
     await run(windowOn(WSL, (box) => box.replace("# Votes", "# Åsa, Ärlä och Örjan")).api, HOME);
     expect(await read(root, "en.md")).toBe(
       "# Åsa, Ärlä och Örjan on the role card\n\nThe role card now shows its vote count.\n",
     );
-    expect(await readFile(join(root, "sv.md"))).toEqual(Buffer.from(crlf));
-    expect(await read(root, "release.json")).toBe(JSON_TEXT);
+    expect(await readFile(join(root, "release.json"))).toEqual(Buffer.from(crlf));
+    expect(await readFile(join(root, "sv.md"))).toEqual(Buffer.from(stray));
   });
 
   test("a missing file says so, with the path as the session gave it", async () => {
