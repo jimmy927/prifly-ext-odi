@@ -6,7 +6,7 @@
  * issued in Artemis Web → Settings → API keys for a staff account and kept in
  * prifly's Vault, which is what lets it see every ticket rather than only the
  * ones it reported. Artemis Web accepts such a key only on the support-ticket
- * endpoints, which is everything called here. Two of the calls are newer than some ODI deploys: the
+ * endpoints and the staff view of Ask Artemis chats (`assistant-api.ts`). Two of the calls are newer than some ODI deploys: the
  * compact queue (`?compact=true`) and the hand-off (`/handoff/`). Where prod
  * does not have them yet the full queue and a hand-off written here
  * (`support-text.ts`) stand in.
@@ -123,7 +123,7 @@ export class KeyForbidden extends Error {
   }
 }
 
-async function call(creds: Creds, path: string, init: RequestInit = {}): Promise<Response> {
+export async function call(creds: Creds, path: string, init: RequestInit = {}): Promise<Response> {
   const response = await fetch(`${creds.base}${path}`, {
     ...init,
     headers: { ...init.headers, Authorization: `Token ${creds.token}`, Accept: "application/json" },

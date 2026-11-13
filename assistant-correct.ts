@@ -1,0 +1,202 @@
+/**
+ * The MCP tools `odi_assistant_chat` and `odi_assistant_correct`: a session
+ * reads an Ask Artemis chat, then proposes a corrected answer for one of its
+ * answers. The reader sees the customer's question, the original answer, the
+ * reason and the correction as the customer will get it on a confirm card,
+ * may edit the correction there, and only on Confirm is it posted. ODI sends
+ * it to the customer as a staff reply on the chat's support ticket (a new one
+ * when the chat has none); the original answer is never changed.
+ */
+
+import {
+  type AssistantChat,
+  type AssistantMessage,
+  chat,
+  chatMarkdown,
+  correct,
+  questionOf,
+  REASON_NAMES,
+  REASONS,
+  type Reason,
+  replyBody,
+} from "./assistant-api";
+import type { ExtensionApi, ExtensionTool, ExtensionToolContext } from "./prifly-api";
+import { type Creds, ticketUrl } from "./support-api";
+
+export type ConfirmCardApi = Pick<ExtensionApi, "features" | "confirm" | "confirmEdit">;
+
+function chatOf(args: Record<string, unknown>): string {
+  const id = String(args["chat"] ?? "");
+  if (!/^\d+$/.test(id)) throw new Error("chat is the Ask Artemis chat's id, e.g. 812.");
+  return id;
+}
+
+type Proposal = { chat: string; message: number; reason: Reason; text: string };
+
+function proposalOf(args: Record<string, unknown>): Proposal {
+  const message = Number(args["message"]);
+  if (!Number.isInteger(message) || message < 1)
+    throw new Error("message is the id of the assistant answer to correct.");
+  const reason = String(args["reason"] ?? "");
+  if (!REASONS.includes(reason as Reason))
+    throw new Error(`reason is one of ${REASONS.join(", ")}.`);
+  const text = args["text"];
+  if (typeof text !== "string" || text.trim() === "")
+    throw new Error("text is the corrected answer, and is required.");
+  return { chat: chatOf(args), message, reason: reason as Reason, text };
+}
+
+/** The answer to correct, or why it cannot be: checked before the reader is asked. */
+export function answerToCorrect(about: AssistantChat, id: number): AssistantMessage {
+  const answer = about.messages.find((message) => message.id === id);
+  if (answer === undefined || answer.role !== "assistant")
+    throw new Error(
+      `Message ${id} is not an answer in chat ${about.id}. Read it with odi_assistant_chat.`,
+    );
+  const done = answer.correction;
+  if (done !== null && done !== undefined)
+    throw new Error(
+      `Message ${id} was already corrected by ${done.author_first_name} at ${done.created} (ticket #${done.ticket_id}); one correction per answer.`,
+    );
+  return answer;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function block(label: string, text: string, style: string): string {
+  return `<p style="margin:16px 0 4px;font:600 12px sans-serif;color:#666">${label}</p><div style="white-space:pre-wrap;padding:10px 12px;border-radius:8px;${style}">${escapeHtml(text)}</div>`;
+}
+
+/** The correction beside what it corrects, as staff compare them. */
+export function correctionHtml(question: string, original: AssistantMessage, text: string): string {
+  return `<div style="font:14px/1.5 sans-serif;color:#222">${[
+    block("The customer asked", question, "background:#f1f3f5"),
+    block("Artemis answered (stays as it is)", original.text, "background:#fdf2f2;color:#666"),
+    block("The customer gets this staff reply", replyBody(original, text), "background:#eef6ee"),
+  ].join("")}</div>`;
+}
+
+type Card = { about: AssistantChat; answer: AssistantMessage; proposal: Proposal; auth: Creds };
+
+function spec(card: Card): {
+  title: string;
+  summary: string;
+  content: string;
+  details: string;
+  contentLabel: string;
+  previews: { label: string; html: string }[];
+} {
+  const { about, answer, proposal, auth } = card;
+  const question = questionOf(about.messages, answer);
+  const ticket =
+    about.ticket_id === null
+      ? "A new support ticket is opened for the chat."
+      : `Support ticket: ${ticketUrl(auth.base, about.ticket_id)}`;
+  return {
+    title: `Correct an Ask Artemis answer for ${about.user_name}`,
+    summary: `Send ${about.user_name} a corrected answer as a staff reply: they are emailed and see it in the support bubble. The original answer stays as it is.`,
+    content: proposal.text,
+    contentLabel: "Corrected answer",
+    details: [
+      `Chat ${about.id}, answer message ${answer.id}`,
+      `Reason: ${REASON_NAMES[proposal.reason]} (${proposal.reason})`,
+      ticket,
+      "",
+      "The customer asked:",
+      question,
+      "",
+      "Artemis answered:",
+      answer.text,
+    ].join("\n"),
+    previews: [{ label: "As sent", html: correctionHtml(question, answer, proposal.text) }],
+  };
+}
+
+/** The text the reader confirmed, null when they cancelled or wrote feedback. */
+async function ask(
+  api: ConfirmCardApi,
+  ctx: ExtensionToolContext,
+  card: Card,
+): Promise<string | null> {
+  const features = api.features ?? [];
+  const shown = spec(card);
+  if (api.confirmEdit !== undefined && features.includes("confirm-edit"))
+    return await api.confirmEdit(shown);
+  if (api.confirm !== undefined && features.includes("confirm"))
+    return (await api.confirm(shown)) ? shown.content : null;
+  const picked = await ctx.pick({
+    title: `Send ${card.about.user_name} this corrected answer as a staff reply? They are emailed at once.`,
+    columns: ["Reason", "Original answer", "Corrected answer"],
+    rows: [[REASON_NAMES[card.proposal.reason], card.answer.text, card.proposal.text]],
+    action: "Send correction",
+  });
+  return picked === null ? null : shown.content;
+}
+
+async function correctTool(
+  api: ConfirmCardApi,
+  creds: () => Promise<Creds>,
+  args: Record<string, unknown>,
+  ctx: ExtensionToolContext,
+): Promise<string> {
+  const proposal = proposalOf(args);
+  const auth = await creds();
+  const about = await chat(auth, proposal.chat);
+  const answer = answerToCorrect(about, proposal.message);
+  const confirmed = await ask(api, ctx, { about, answer, proposal, auth });
+  if (confirmed === null) return "Not done: you cancelled. Nothing was sent.";
+  if (confirmed.trim() === "")
+    throw new Error("Not done: the reader emptied the corrected answer. Nothing was sent.");
+  const { message, reason } = proposal;
+  const stored = await correct(auth, proposal.chat, { message, reason, text: confirmed });
+  const edited =
+    confirmed === proposal.text
+      ? ""
+      : `\nThe reader edited the text first; the final text was:\n${confirmed}`;
+  return `The reader confirmed: the correction was sent to ${about.user_name} as a staff reply on support ticket #${stored.ticket_id} (${ticketUrl(auth.base, stored.ticket_id)}). They were emailed and see it in the support bubble; the original answer is unchanged.${edited}`;
+}
+
+/** The two tools; `creds` reads the key from the Vault at each call. */
+export function assistantTools(api: ConfirmCardApi, creds: () => Promise<Creds>): ExtensionTool[] {
+  return [
+    {
+      name: "odi_assistant_chat",
+      description:
+        "Read an Ask Artemis chat (the AI assistant in ODI) as staff see it: the customer, the linked support ticket, each question, and each answer with its message id and any correction. Read-only.",
+      inputSchema: {
+        type: "object",
+        properties: { chat: { type: "string", description: "The chat's id." } },
+        required: ["chat"],
+      },
+      async call(args) {
+        const auth = await creds();
+        return chatMarkdown(auth.base, await chat(auth, chatOf(args)));
+      },
+    },
+    {
+      name: "odi_assistant_correct",
+      description:
+        "Correct a bad Ask Artemis answer for the customer. The correction is an additional staff reply, never an edit of the answer: ODI sends it on the chat's support ticket (opening one if the chat has none), so the customer is emailed. The reader sees the question, the original answer, the reason and the correction on a card, may edit the correction, and it is sent only on Confirm. One correction per answer. Read the chat with odi_assistant_chat first.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          chat: { type: "string", description: "The chat's id." },
+          message: { type: "integer", description: "The id of the assistant answer to correct." },
+          reason: { type: "string", enum: [...REASONS] },
+          text: {
+            type: "string",
+            description: "The corrected answer, plain text, in the customer's language.",
+          },
+        },
+        required: ["chat", "message", "reason", "text"],
+      },
+      call: (args, ctx) => correctTool(api, creds, args, ctx),
+    },
+  ];
+}
