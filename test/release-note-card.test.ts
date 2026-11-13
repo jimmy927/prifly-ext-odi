@@ -34,7 +34,18 @@ const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
 /** The renderer's output: the six pages. The card needs them; these tests are about the box. */
 const PAGES = NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${name}</p>`).join("");
 
-beforeEach(() => setRunner(async () => ({ code: 0, out: PAGES, err: "" })));
+/**
+ * The checkout the drafts are in, as `git rev-parse --show-toplevel` answers:
+ * the temp folder holds them. On Windows the render needs the note inside it.
+ */
+const TOP = tmpdir();
+const IN_TOP = { code: 0, out: TOP, err: "" };
+
+beforeEach(() =>
+  setRunner(async (_cwd, args) =>
+    args[0] === "rev-parse" ? IN_TOP : { code: 0, out: PAGES, err: "" },
+  ),
+);
 afterEach(() => setRunner(null));
 
 type Fake = { api: NoteCardApi; specs: ConfirmSpec[] };
@@ -334,12 +345,12 @@ describe("odi_releasenote_confirm", () => {
   test("a failing render shows no plain card either, and a missing command names odi-189", async () => {
     const fake = plainApi(true);
     const inCheckout = (code: number, err: string) => async (_cwd: string, args: string[]) =>
-      args[0] === "rev-parse" ? { code: 0, out: "/odi", err: "" } : { code, out: "", err };
+      args[0] === "rev-parse" ? IN_TOP : { code, out: "", err };
     setRunner(inCheckout(3, "boom"));
     await expect(run(fake.api, await draft())).rejects.toThrow(/Exit code: 3\nstderr:\nboom/);
     setRunner(inCheckout(20, "bin/release-note-preview: not found"));
     await expect(run(fake.api, await draft())).rejects.toThrow(
-      "bin/release-note-preview is not in the ODI checkout /odi",
+      `bin/release-note-preview is not in the ODI checkout ${TOP}`,
     );
     expect(fake.specs).toHaveLength(0);
   });
@@ -348,7 +359,9 @@ describe("odi_releasenote_confirm", () => {
     const fake = editApi((box) => box);
     fake.api.features = ["confirm", "confirm-edit"];
     let rendered = 0;
-    setRunner(async () => ({ code: 0, out: PAGES, err: `${++rendered}` }));
+    setRunner(async (_cwd, args) =>
+      args[0] === "rev-parse" ? IN_TOP : { code: 0, out: PAGES, err: `${++rendered}` },
+    );
     await expect(run(fake.api, await draft())).rejects.toThrow(
       /cannot draw previews \(no confirm-previews\)[\s\S]*call odi_releasenote_confirm again/,
     );
