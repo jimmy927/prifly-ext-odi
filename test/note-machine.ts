@@ -12,7 +12,7 @@ export async function answerNoteScript(args: string[]): Promise<Ran | null> {
   const script = args[1] ?? "";
   if (script.includes("@@@odi-note@@@")) {
     let out = "";
-    for (const name of ["en.md", "sv.md", "release.json"]) {
+    for (const name of ["en.md", "release.json"]) {
       const file = Bun.file(join(args[3] ?? "", name));
       out += (await file.exists())
         ? `\n@@@odi-note@@@ ${name} present\n${Buffer.from(await file.arrayBuffer()).toString("base64")}`

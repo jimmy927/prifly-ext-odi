@@ -11,7 +11,6 @@ const JSON_TEXT = `${JSON.stringify(
     audience: "all",
     level: "minor",
     summary_en: "Votes show on the role card",
-    summary_sv: "Röster visas på rollkortet",
     picture: "votes.png",
   },
   null,
@@ -23,15 +22,14 @@ const SV = "# Röster på rollkortet\n\nRollkortet visar nu antalet röster.\n";
 async function draft(): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), "2026-11-08-vote-count-on-role-card-"));
   await writeFile(join(folder, "en.md"), EN);
-  await writeFile(join(folder, "sv.md"), SV);
   await writeFile(join(folder, "release.json"), JSON_TEXT);
   return folder;
 }
 
 const read = (folder: string, name: string) => readFile(join(folder, name), "utf8");
 
-const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
-/** The renderer's output: the six pages. The card needs them; these tests are about the box. */
+const NAMES = ["email", "todo", "web"];
+/** The renderer's output: the three pages. The card needs them; these tests are about the box. */
 const PAGES = NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${name}</p>`).join("");
 
 /**
@@ -91,7 +89,6 @@ const FORM_JSON = {
   ticket: null,
   extra: { keep: true },
   summary_en: "Votes show on the role card",
-  summary_sv: "Röster visas på rollkortet",
   picture: "votes.png",
 };
 
@@ -131,9 +128,7 @@ describe("odi_releasenote_confirm form", () => {
     const spec = fake.specs[0];
     expect(spec?.form.map((f) => [f.key, f.kind ?? "text", f.required ?? false])).toEqual([
       ["en.md", "textarea", false],
-      ["sv.md", "textarea", false],
       ["summary_en", "textarea", true],
-      ["summary_sv", "textarea", true],
       ["audience", "choice", true],
       ["level", "choice", true],
       ["date", "date", true],
@@ -142,16 +137,15 @@ describe("odi_releasenote_confirm form", () => {
     ]);
     const field = (key: string) => spec?.form.find((f) => f.key === key);
     expect(field("en.md")?.label).toBe("English text");
-    expect(field("sv.md")?.label).toBe("Swedish text");
+    expect(field("sv.md")).toBeUndefined();
+    expect(field("summary_sv")).toBeUndefined();
     expect(field("audience")?.options?.map((o) => o.value)).toEqual(["all", "staff"]);
     expect(field("level")?.options?.map((o) => o.value)).toEqual(["small", "medium", "large"]);
     expect(field("ticket")?.hint).toBe("Empty for none");
     expect(field("picture")?.hint).toContain("audience is all");
     expect(spec?.form.map((f) => f.value)).toEqual([
       EN,
-      SV,
       "Votes show on the role card",
-      "Röster visas på rollkortet",
       "all",
       "medium",
       "2026-11-08",
@@ -200,13 +194,12 @@ describe("odi_releasenote_confirm form", () => {
     const fake = formApi((values) => {
       if (!first) return values;
       first = false;
-      return { ...values, ticket: "", "sv.md": "# Nytt\n\nText\n\n" };
+      return { ...values, ticket: "", "en.md": "# New\n\nText\n\n" };
     });
     const answer = await run(fake.api, folder);
     expect(JSON.parse(await read(folder, "release.json")).ticket).toBeNull();
-    expect(await read(folder, "sv.md")).toBe("# Nytt\n\nText\n");
-    expect(await read(folder, "en.md")).toBe(EN);
-    expect(answer).toContain("(sv.md, release.json)");
+    expect(await read(folder, "en.md")).toBe("# New\n\nText\n");
+    expect(answer).toContain("(en.md, release.json)");
   });
 
   test("cancel on the form is not approval and writes nothing", async () => {
@@ -229,8 +222,42 @@ describe("odi_releasenote_confirm form", () => {
   });
 });
 
+describe("odi_releasenote_confirm English only", () => {
+  test("a folder without sv.md or summary_sv passes and the card never mentions Swedish", async () => {
+    const folder = await draft();
+    const fake = formApi((values) => values);
+    const answer = await run(fake.api, folder);
+    expect(answer).toContain("The reader approved the release note");
+    expect(fake.specs[0]?.content).not.toContain("sv.md");
+    expect(JSON.stringify(fake.specs[0]?.form)).not.toContain("Swedish");
+  });
+
+  test("a stray sv.md is ignored: not shown, not required, not rewritten", async () => {
+    const folder = await formDraft();
+    await writeFile(join(folder, "sv.md"), SV);
+    const fake = formApi((values) => ({ ...values, "en.md": "# New\n\nText\n" }));
+    await run(fake.api, folder);
+    expect(fake.specs[0]?.form.some((f) => f.key === "sv.md")).toBe(false);
+    expect(fake.specs[0]?.content).not.toContain("Röster");
+    expect(await read(folder, "sv.md")).toBe(SV);
+    expect(await read(folder, "en.md")).toBe("# New\n\nText\n");
+  });
+
+  test("a release.json still carrying summary_sv passes, is not shown and survives a rewrite", async () => {
+    const folder = await formDraft();
+    const legacy = { ...FORM_JSON, summary_sv: "Röster visas på rollkortet" };
+    await writeFile(join(folder, "release.json"), `${JSON.stringify(legacy, null, 2)}\n`);
+    const fake = formApi((values) =>
+      values["level"] === "medium" ? { ...values, level: "large" } : values,
+    );
+    await run(fake.api, folder);
+    expect(fake.specs[0]?.form.some((f) => f.key === "summary_sv")).toBe(false);
+    expect(JSON.parse(await read(folder, "release.json"))).toEqual({ ...legacy, level: "large" });
+  });
+});
+
 describe("odi_releasenote_confirm", () => {
-  test("the card shows the three files under markers, with title, summary and details", async () => {
+  test("the card shows the two files under markers, with title, summary and details", async () => {
     const folder = await draft();
     const fake = editApi((box) => box);
     await run(fake.api, folder);
@@ -240,7 +267,7 @@ describe("odi_releasenote_confirm", () => {
       "Approve this release note. Once posted and its commit is deployed, product management or sales review and approve it in Artemis before customers see it.",
     );
     expect(spec.content).toContain("=== en.md ===\n# Votes on the role card");
-    expect(spec.content).toContain("=== sv.md ===\n# Röster");
+    expect(spec.content).not.toContain("sv.md");
     expect(spec.content).toContain("=== release.json ===\n{");
     expect(spec.details).toContain(`Folder: ${folder}`);
     expect(spec.details).toContain("Audience: all");
@@ -254,7 +281,6 @@ describe("odi_releasenote_confirm", () => {
     expect(answer).toContain("The reader approved the release note");
     expect(answer).not.toContain("edited");
     expect(await read(folder, "en.md")).toBe(EN);
-    expect(await read(folder, "sv.md")).toBe(SV);
     expect(await read(folder, "release.json")).toBe(JSON_TEXT);
   });
 
@@ -270,7 +296,6 @@ describe("odi_releasenote_confirm", () => {
     expect(await read(folder, "en.md")).toBe(
       "# Votes on the role card\n\nThe role card now shows how many voted.\n",
     );
-    expect(await read(folder, "sv.md")).toBe(SV);
     expect(await read(folder, "release.json")).toBe(JSON_TEXT);
   });
 
@@ -295,8 +320,8 @@ describe("odi_releasenote_confirm", () => {
 
   test("a missing marker is refused and nothing is written", async () => {
     const folder = await draft();
-    const api = editApi((box) => box.replace("=== sv.md ===", "sv.md")).api;
-    await expect(run(api, folder)).rejects.toThrow(/"=== sv.md ===" is missing/);
+    const api = editApi((box) => box.replace("=== release.json ===", "release.json")).api;
+    await expect(run(api, folder)).rejects.toThrow(/"=== release.json ===" is missing/);
     expect(await read(folder, "en.md")).toBe(EN);
   });
 
@@ -321,14 +346,14 @@ describe("odi_releasenote_confirm", () => {
   test("plain confirm keeps files byte for byte: no final newline, CRLF", async () => {
     const folder = await draft();
     const bare = "# No final newline";
-    const crlf = "# Röster\r\n\r\nText\r\n";
+    const crlf = JSON_TEXT.replaceAll("\n", "\r\n");
     await writeFile(join(folder, "en.md"), bare);
-    await writeFile(join(folder, "sv.md"), crlf);
+    await writeFile(join(folder, "release.json"), crlf);
     const answer = await run(plainApi(true).api, folder);
     expect(answer).toContain("The reader approved the release note");
     expect(answer).not.toContain("edited");
     expect(await read(folder, "en.md")).toBe(bare);
-    expect(await read(folder, "sv.md")).toBe(crlf);
+    expect(await read(folder, "release.json")).toBe(crlf);
   });
 
   test("a declined confirm is not approval", async () => {
@@ -375,7 +400,7 @@ describe("odi_releasenote_confirm", () => {
   });
 
   test("parseBox and noteSpec round trip", () => {
-    const files = { "en.md": EN, "sv.md": SV, "release.json": JSON_TEXT };
+    const files = { "en.md": EN, "release.json": JSON_TEXT };
     expect(parseBox(noteSpec("/x/2026-11-08-a", files).content)).toEqual(files);
   });
 });

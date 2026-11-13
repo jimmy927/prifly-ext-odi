@@ -16,17 +16,15 @@ import {
 import { answerNoteScript } from "./note-machine";
 
 const JSON_TEXT = `${JSON.stringify(
-  { audience: "all", level: "minor", summary_en: "Votes", summary_sv: "Röster" },
+  { audience: "all", level: "minor", summary_en: "Votes" },
   null,
   2,
 )}\n`;
 const EN = "# Votes on the role card\n\nThe role card now shows its vote count.\n";
-const SV = "# Röster på rollkortet\n\nRollkortet visar nu antalet röster.\n";
 
 async function draft(): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), "2026-11-08-vote-count-"));
   await writeFile(join(folder, "en.md"), EN);
-  await writeFile(join(folder, "sv.md"), SV);
   await writeFile(join(folder, "release.json"), JSON_TEXT);
   return folder;
 }
@@ -34,10 +32,12 @@ async function draft(): Promise<string> {
 const read = (folder: string, name: string) => readFile(join(folder, name), "utf8");
 
 type Ran = { code: number; out: string; err: string };
-const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
-const pages = (tag: string): Ran => ({
+const NAMES = ["email", "todo", "web"];
+/** What today's ODI renderer also writes: the Swedish twins, which are ignored. */
+const SV_NAMES = ["email.sv", "todo.sv", "web.sv"];
+const pages = (tag: string, names: string[] = NAMES): Ran => ({
   code: 0,
-  out: NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${tag} ${name}</p>`).join(""),
+  out: names.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${tag} ${name}</p>`).join(""),
   err: "",
 });
 
@@ -81,8 +81,8 @@ async function run(api: NoteCardApi, folder: string): Promise<string> {
 afterEach(() => setRunner(null));
 
 describe("odi_releasenote_confirm previews", () => {
-  test("six tabs with labels, English then Swedish, and the edit tab label", async () => {
-    fakeGit();
+  test("three tabs with English labels and the edit tab label; the Swedish twins an older renderer prints are ignored", async () => {
+    fakeGit(() => pages("v1", [...NAMES, ...SV_NAMES]));
     const win = windowWith((box) => box);
     const answer = await run(win.api, await draft());
     const spec = win.specs[0];
@@ -90,11 +90,8 @@ describe("odi_releasenote_confirm previews", () => {
       "News email",
       "To Do",
       "Release notes page",
-      "News email (sv)",
-      "To Do (sv)",
-      "Release notes page (sv)",
     ]);
-    expect(spec?.previews?.[3]?.html).toBe("<p>v1 email.sv</p>");
+    expect(spec?.previews?.[0]?.html).toBe("<p>v1 email</p>");
     expect(spec?.contentLabel).toBe("Edit text");
     expect(calls).toHaveLength(1);
     const [flag, alias, name, dir] = calls[0] ?? [];
@@ -120,7 +117,6 @@ describe("odi_releasenote_confirm previews", () => {
     expect(win.specs[1]?.content).toContain("how many voted");
     expect(win.specs[1]?.previews?.[0]?.html).toBe("<p>v2 email</p>");
     expect(await read(folder, "en.md")).toContain("how many voted");
-    expect(await read(folder, "sv.md")).toBe(SV);
     expect(answer).toContain("The reader edited it first (en.md)");
   });
 
@@ -209,7 +205,7 @@ describe("renderPreviews for a Windows checkout", () => {
     } finally {
       globalThis.setTimeout = realSetTimeout;
     }
-    expect("previews" in rendered && rendered.previews).toHaveLength(6);
+    expect("previews" in rendered && rendered.previews).toHaveLength(3);
     const call = shellCall(seen);
     expect(call?.machine).toBe("wsl-ubuntu-20.04");
     expect(call?.cwd).toBe("/tmp");
@@ -302,7 +298,7 @@ describe("renderPreviews failures and routing", () => {
     });
     expect(await failure({ code: 0, out: "nothing", err: "" })).toEqual({
       failed: {
-        reason: "bin/release-note-preview did not write all six pages",
+        reason: "bin/release-note-preview did not write all three pages",
         stderr: "",
         code: 0,
       },

@@ -1,10 +1,10 @@
 /**
  * The MCP tool `odi_releasenote_confirm`: a session that has drafted an ODI
- * release note (a `<date>-<slug>` draft folder with en.md, sv.md and
+ * release note (a `<date>-<slug>` draft folder with en.md and
  * release.json) shows it to the reader on prifly's confirm card before
  * it is posted to prod (nothing about the note is committed). Where the window has "confirm-form", the files are edited in a
- * form (the two texts, and release.json's fields as labelled fields and
- * dropdowns); otherwise the three files sit in one editable box. Confirm
+ * form (the text, and release.json's fields as labelled fields and
+ * dropdowns); otherwise the two files sit in one editable box. Confirm
  * approves them as they are or as the reader edited them (the edit is written
  * back to the folder), and feedback or Cancel sends the session back to revise.
  */
@@ -20,14 +20,14 @@ export type NoteCardApi = Pick<
 > &
   Partial<Pick<ExtensionApi, "sessions">>;
 
-const FILES = ["en.md", "sv.md", "release.json"] as const;
+const FILES = ["en.md", "release.json"] as const;
 type FileName = (typeof FILES)[number];
 export type NoteFiles = Record<FileName, string>;
 
-const REQUIRED = ["audience", "level", "summary_en", "summary_sv"] as const;
-const MARKER = /^=== (en\.md|sv\.md|release\.json) ===$/;
+const REQUIRED = ["audience", "level", "summary_en"] as const;
+const MARKER = /^=== (en\.md|release\.json) ===$/;
 
-/** The three files in one box, each under its marker line. */
+/** The two files in one box, each under its marker line. */
 export function noteBox(files: NoteFiles): string {
   return FILES.map((name) => `=== ${name} ===\n${files[name].replace(/\n+$/, "")}\n`).join("\n");
 }
@@ -179,7 +179,7 @@ export type View = {
   contentLabel?: string;
 };
 
-/** The card for a drafted note: its box holds the three files. */
+/** The card for a drafted note: its box holds the two files. */
 export function noteSpec(
   folder: string,
   files: NoteFiles,
@@ -210,13 +210,12 @@ export function noteSpec(
 const text = (value: unknown): string =>
   typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
 
-/** The form for a drafted note: the two texts, then release.json's fields (rules: the releasenotes skill). */
+/** The form for a drafted note: the text, then release.json's fields (rules: the releasenotes skill). */
 export function noteForm(files: NoteFiles): ConfirmFormField[] {
   const json = checkJson(files["release.json"]);
   const value = (key: string) => text(json[key]);
   return [
     { key: "en.md", label: "English text", kind: "textarea", value: files["en.md"] },
-    { key: "sv.md", label: "Swedish text", kind: "textarea", value: files["sv.md"] },
     {
       key: "summary_en",
       label: "Summary (English)",
@@ -224,13 +223,6 @@ export function noteForm(files: NoteFiles): ConfirmFormField[] {
       value: value("summary_en"),
       required: true,
       hint: "Exactly one sentence: the line the news email shows for the note.",
-    },
-    {
-      key: "summary_sv",
-      label: "Summary (Swedish)",
-      kind: "textarea",
-      value: value("summary_sv"),
-      required: true,
     },
     {
       key: "audience",
@@ -299,7 +291,7 @@ export function applyForm(
   for (const field of shown) {
     const now = answer[field.key] ?? field.value;
     if (now === field.value) continue;
-    if (field.key === "en.md" || field.key === "sv.md") {
+    if (field.key === "en.md") {
       next[field.key] = `${now.replaceAll("\r\n", "\n").replace(/^\n+|\n+$/g, "")}\n`;
       continue;
     }
@@ -444,14 +436,14 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page, English and Swedish), and en.md and sv.md as editable texts with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows all three files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. Post the note (post_release_note) only after the answer says the reader approved it; commit nothing.",
+        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page), and en.md as an editable text with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows both files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. Post the note (post_release_note) only after the answer says the reader approved it; commit nothing.",
       inputSchema: {
         type: "object",
         properties: {
           folder: {
             type: "string",
             description:
-              "Absolute path of the drafted <YYYY-MM-DD>-<slug> folder (en.md, sv.md, release.json, pictures) in your scratchpad.",
+              "Absolute path of the drafted <YYYY-MM-DD>-<slug> folder (en.md, release.json, pictures) in your scratchpad.",
           },
         },
         required: ["folder"],

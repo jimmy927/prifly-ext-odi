@@ -1,7 +1,9 @@
 /**
  * A drafted release note drawn as customers will see it: the ODI checkout that
- * holds the note folder renders it with `bin/release-note-preview`, and the six
- * self-contained pages come back as preview tabs for the confirm card.
+ * holds the note folder renders it with `bin/release-note-preview`, and the three
+ * self-contained pages come back as preview tabs for the confirm card. Only the
+ * English pages are read; any other file the renderer writes (an older one also
+ * wrote `.sv.html` twins) is ignored.
  */
 
 import * as git from "./git";
@@ -17,10 +19,7 @@ const PAGES: [file: string, label: string][] = [
   ["todo", "To Do"],
   ["web", "Release notes page"],
 ];
-const FILES = [
-  ...PAGES.map(([file, label]) => ({ name: `${file}.html`, label })),
-  ...PAGES.map(([file, label]) => ({ name: `${file}.sv.html`, label: `${label} (sv)` })),
-];
+const FILES = PAGES.map(([file, label]) => ({ name: `${file}.html`, label }));
 
 /** Print each page under a marker line, then remove the throwaway folder `$out`. */
 const PRINT = [
@@ -224,7 +223,7 @@ async function renderInDocker(folder: string, checkout: string | null): Promise<
 function finish(out: string, err: string): Rendered {
   const previews = parsePages(`\n${out}`);
   return previews === null
-    ? failed("bin/release-note-preview did not write all six pages", err, 0)
+    ? failed("bin/release-note-preview did not write all three pages", err, 0)
     : { previews };
 }
 

@@ -7,12 +7,11 @@ import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, releaseNoteTools } from "../release-note-card";
 
 const JSON_TEXT = `${JSON.stringify(
-  { audience: "all", level: "minor", summary_en: "Votes", summary_sv: "Röster" },
+  { audience: "all", level: "minor", summary_en: "Votes" },
   null,
   2,
 )}\n`;
 const EN = "# Votes on the role card\n\nThe role card now shows its vote count.\n";
-const SV = "# Röster på rollkortet\n\nRollkortet visar nu antalet röster.\n";
 
 const WSL = "wsl-ubuntu-20.04";
 const HOME = "/home/jimmy/src/odi.worktrees/x/releasenotes/2026-11-09-preview-test";
@@ -20,7 +19,6 @@ const HOME = "/home/jimmy/src/odi.worktrees/x/releasenotes/2026-11-09-preview-te
 async function draft(): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), "2026-11-09-machine-"));
   await writeFile(join(folder, "en.md"), EN);
-  await writeFile(join(folder, "sv.md"), SV);
   await writeFile(join(folder, "release.json"), JSON_TEXT);
   return folder;
 }
@@ -29,8 +27,8 @@ const read = (folder: string, name: string) => readFile(join(folder, name), "utf
 
 type Call = { machine: string | null | undefined; cwd: string };
 
-const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
-/** What the preview script prints: the six pages. */
+const NAMES = ["email", "todo", "web"];
+/** What the preview script prints: the three pages. */
 const PAGES = NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${name}</p>`).join("");
 
 /** Run the real scripts with sh, over a local folder standing in for the machine's /home folder. */
@@ -98,7 +96,8 @@ describe("odi_releasenote_confirm on the session's own machine", () => {
       const answer = await run(win.api, HOME);
       expect(answer).toContain("The reader edited it first (en.md)");
       expect(win.specs[0]?.details).toContain(`Folder: ${HOME}`);
-      expect(win.specs[0]?.content).toContain("=== sv.md ===\n# Röster");
+      expect(win.specs[0]?.content).toContain("=== release.json ===\n{");
+      expect(win.specs[0]?.content).not.toContain("sv.md");
       expect(calls.length).toBeGreaterThanOrEqual(2);
       expect(calls.every((call) => call.machine === WSL)).toBe(true);
       expect(file.mock.calls.some((call) => String(call[0]).includes("home"))).toBe(false);
@@ -110,14 +109,13 @@ describe("odi_releasenote_confirm on the session's own machine", () => {
     expect(await read(root, "en.md")).toBe(
       "# Votes on the role card\n\nThe role card visar röster, åäö.\n",
     );
-    expect(await read(root, "sv.md")).toBe(SV);
     expect(await read(root, "release.json")).toBe(JSON_TEXT);
   });
 
   test("an edit is written byte for byte, and files not edited stay as they were", async () => {
     const root = await draft();
     const crlf = "# Röster\r\n\r\nText\r\n";
-    await writeFile(join(root, "sv.md"), crlf);
+    await writeFile(join(root, "sv.md"), crlf); // a stray sv.md: ignored, never rewritten
     machineAt(root);
     await run(windowOn(WSL, (box) => box.replace("# Votes", "# Åsa, Ärlä och Örjan")).api, HOME);
     expect(await read(root, "en.md")).toBe(

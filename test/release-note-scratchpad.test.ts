@@ -11,7 +11,7 @@ import { answerNoteScript } from "./note-machine";
 type Ran = { code: number; out: string; err: string };
 type Call = { cwd: string; args: string[]; machine: string | null | undefined };
 
-const NAMES = ["email", "todo", "web", "email.sv", "todo.sv", "web.sv"];
+const NAMES = ["email", "todo", "web"];
 const pages = (tag: string): Ran => ({
   code: 0,
   out: NAMES.map((name) => `\n@@@odi-preview@@@ ${name}.html\n<p>${tag} ${name}</p>`).join(""),
@@ -42,7 +42,7 @@ describe("renderPreviews for a note drafted outside every checkout", () => {
   test("runs the script in the session's checkout with the folder as $1", async () => {
     const seen = scratchGit(pages("s"));
     const rendered = await renderPreviews(SCRATCH, WSL, CHECKOUT);
-    expect("previews" in rendered && rendered.previews).toHaveLength(6);
+    expect("previews" in rendered && rendered.previews).toHaveLength(3);
     const call = shellCall(seen);
     expect(call?.cwd).toBe(CHECKOUT);
     expect(call?.machine).toBe(WSL);
@@ -113,9 +113,8 @@ describe("renderPreviews for a note drafted outside every checkout", () => {
       return args[0] === "rev-parse" ? { code: 128, out: "", err: "fatal" } : pages("t");
     });
     const folder = await mkdtemp(join(tmpdir(), "2026-11-11-scratch-"));
-    const json = { audience: "all", level: "minor", summary_en: "A", summary_sv: "B" };
+    const json = { audience: "all", level: "minor", summary_en: "A" };
     await writeFile(join(folder, "en.md"), "# A\n\nText.\n");
-    await writeFile(join(folder, "sv.md"), "# B\n\nText.\n");
     await writeFile(join(folder, "release.json"), `${JSON.stringify(json, null, 2)}\n`);
     const api: NoteCardApi = {
       sessions: () => [{ id: "s", title: "", cwd: CHECKOUT, state: "", machine: WSL }],
@@ -148,7 +147,7 @@ describe("renderPreviews for a Windows note outside the checkout", () => {
       null,
       "C:\\Users\\jimmy\\src\\odi.worktrees\\odi-42",
     );
-    expect("previews" in rendered && rendered.previews).toHaveLength(6);
+    expect("previews" in rendered && rendered.previews).toHaveLength(3);
     const call = shellCall(seen);
     expect(call?.args.slice(2)).toEqual([
       "odi-shell",
