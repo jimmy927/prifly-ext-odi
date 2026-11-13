@@ -33,7 +33,7 @@ const read = (folder: string, name: string) => readFile(join(folder, name), "utf
 
 type Ran = { code: number; out: string; err: string };
 const NAMES = ["email", "todo", "web"];
-/** What today's ODI renderer also writes: the Swedish twins, which are ignored. */
+/** What an older ODI renderer also wrote: the Swedish twins, which are ignored. */
 const SV_NAMES = ["email.sv", "todo.sv", "web.sv"];
 const pages = (tag: string, names: string[] = NAMES): Ran => ({
   code: 0,
@@ -81,6 +81,17 @@ async function run(api: NoteCardApi, folder: string): Promise<string> {
 afterEach(() => setRunner(null));
 
 describe("odi_releasenote_confirm previews", () => {
+  test("output with only the three English pages (no .sv.html) gives three tabs", async () => {
+    fakeGit(() => pages("v1", NAMES));
+    const win = windowWith((box) => box);
+    await run(win.api, await draft());
+    expect(win.specs[0]?.previews?.map((tab) => tab.html)).toEqual([
+      "<p>v1 email</p>",
+      "<p>v1 todo</p>",
+      "<p>v1 web</p>",
+    ]);
+  });
+
   test("three tabs with English labels and the edit tab label; the Swedish twins an older renderer prints are ignored", async () => {
     fakeGit(() => pages("v1", [...NAMES, ...SV_NAMES]));
     const win = windowWith((box) => box);
