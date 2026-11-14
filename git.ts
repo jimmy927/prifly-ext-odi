@@ -3,7 +3,7 @@
  * in and the machine it is on (null or left out: this host).
  */
 
-import type { Commit, Introduced } from "./grouping";
+import { type Commit, mergesMaster } from "./grouping";
 import type { ExtensionApi } from "./prifly-api";
 
 type Ran = { code: number; out: string; err: string };
@@ -255,19 +255,35 @@ export async function changedPaths(cwd: string, sha: string, machine?: Machine):
   return out === "" ? [] : out.split("\n");
 }
 
-/** Each first-parent step between from and to, with the commits it brought in. */
-export async function stepsBetween(
+/**
+ * The commits a session's own branch made, from its fork point (`forkPoint`)
+ * to `head`: what `head` has that the fork point lacks, less every merge that
+ * brought master into the branch and all that merge brought. Merges of other
+ * branches (a writer's) stay, with what they brought. Run in the session's
+ * checkout: the fork point comes from its reflog.
+ */
+export async function ownCommits(
   cwd: string,
-  from: string,
-  to: string,
+  head: string,
+  fork: string,
   machine?: Machine,
-): Promise<Introduced[]> {
-  const list = await ok(cwd, ["rev-list", "--first-parent", `${from}..${to}`], machine);
-  if (list === "") return [];
-  return Promise.all(
-    list.split("\n").map(async (sha) => {
-      const brought = await ok(cwd, ["rev-list", sha, `^${sha}^1`], machine);
-      return { sha, commits: brought === "" ? [] : brought.split("\n") };
-    }),
+): Promise<string[]> {
+  if (head === fork) return [];
+  const merges = await ok(
+    cwd,
+    ["log", "--merges", "--format=%H%x1f%P%x1f%s", head, `^${fork}`],
+    machine,
   );
+  const ofMaster = (merges === "" ? [] : merges.split("\n"))
+    .map((line) => line.split("\x1f"))
+    .filter(([, , subject = ""]) => mergesMaster(subject));
+  // Leaving out a merged-in side only removes commits, so one pass over the merges is enough.
+  const sides = ofMaster.flatMap(([, parents = ""]) => parents.split(" ").slice(1));
+  const skip = new Set(ofMaster.map(([sha = ""]) => sha));
+  const out = await ok(
+    cwd,
+    ["rev-list", head, `^${fork}`, ...sides.map((sha) => `^${sha}`)],
+    machine,
+  );
+  return out === "" ? [] : out.split("\n").filter((sha) => !skip.has(sha));
 }

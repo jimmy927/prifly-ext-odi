@@ -2,38 +2,38 @@
 
 export type Commit = { sha: string; author: string; subject: string; date: string };
 
-/** One first-parent step of master and every commit it brought in (a merge brings its branch). */
-export type Introduced = { sha: string; commits: string[] };
-
-export type SessionHead = { id: string; title: string; head: string };
+/** A session and the commits its own branch made (see `git.ownCommits`). */
+export type SessionOwn = { id: string; title: string; owned: string[] };
 
 export type Group = { session: { id: string; title: string } | null; commits: Commit[] };
 
 /**
- * Did this step bring `head` in? A merge commit is not its own branch's tip: a
- * session that branched off a fresh merge has the merge as HEAD and made none of it.
+ * Whether a merge commit's subject says it merged master (or main) into a
+ * branch: git's `--no-edit` defaults for `git merge origin/master`, `git merge
+ * master` and `git pull`, and prifly's own "Merge origin/master into …". A
+ * merge of anything else (a writer's branch) is the session's own work.
  */
-function brought(step: Introduced, head: string): boolean {
-  return step.commits.includes(head) && !(head === step.sha && step.commits.length > 1);
+export function mergesMaster(subject: string): boolean {
+  return (
+    /^Merge remote-tracking branch '(origin\/)?(master|main)'/.test(subject) ||
+    /^Merge branch '(master|main)'/.test(subject) ||
+    /^Merge (origin\/)?(master|main) into /.test(subject)
+  );
 }
 
 /**
- * A session owns the commits of the step that brought its HEAD into master:
- * ODI merges with merge commits, so its tip is among what that merge brought.
- * Commits no session's tip is in go to the "no session" group, last.
+ * A session gets the commits between prod and master that its own branch made.
+ * A commit two sessions claim (one branched off the other's unlanded work) goes
+ * to the first of them, in `sessions` order. Commits no session claims (master's
+ * own, and the merges that brought master into a branch) go to the "no
+ * session" group, last.
  */
-export function groupCommits(
-  commits: Commit[],
-  steps: Introduced[],
-  sessions: SessionHead[],
-): Group[] {
-  const byId = new Map(commits.map((commit) => [commit.sha, commit]));
+export function groupCommits(commits: Commit[], sessions: SessionOwn[]): Group[] {
   const placed = new Set<string>();
   const groups: Group[] = [];
   for (const session of sessions) {
-    const step = steps.find((entry) => brought(entry, session.head));
-    if (step === undefined) continue;
-    const own = step.commits.flatMap((sha) => byId.get(sha) ?? []);
+    const owned = new Set(session.owned);
+    const own = commits.filter((commit) => owned.has(commit.sha) && !placed.has(commit.sha));
     for (const commit of own) placed.add(commit.sha);
     if (own.length > 0)
       groups.push({ session: { id: session.id, title: session.title }, commits: own });

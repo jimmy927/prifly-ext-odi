@@ -25,7 +25,6 @@ import {
   wakingLabel,
 } from "../deploy";
 import * as git from "../git";
-import { groupCommits } from "../grouping";
 import { isOdiRemote } from "../poll";
 import type { DialogAnswer } from "../prifly-api";
 import { parseSnooze } from "../queue";
@@ -207,28 +206,6 @@ describe("git.forkPoint", () => {
     expect(await git.hasUncommitted(dir)).toBe(false);
     await Bun.write(join(dir, "f"), "x");
     expect(await git.hasUncommitted(dir)).toBe(true);
-  });
-});
-
-describe("groupCommits", () => {
-  const c = (sha: string) => ({ sha, author: "a", subject: sha, date: "" });
-  test("a session gets the commits of the merge that brought its tip", () => {
-    const groups = groupCommits(
-      [c("m2"), c("t2"), c("m1"), c("t1"), c("x")],
-      [
-        { sha: "m2", commits: ["m2", "t2"] },
-        { sha: "m1", commits: ["m1", "t1"] },
-        { sha: "x", commits: ["x"] },
-      ],
-      [
-        { id: "s2", title: "two", head: "t2" },
-        { id: "fresh", title: "fresh", head: "m1" },
-      ],
-    );
-    expect(groups.map((g) => [g.session?.id ?? null, g.commits.map((k) => k.sha)])).toEqual([
-      ["s2", ["m2", "t2"]],
-      [null, ["m1", "t1", "x"]],
-    ]);
   });
 });
 

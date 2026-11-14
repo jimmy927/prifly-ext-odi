@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 
 import { type DeployState, deployState, sawDeploy } from "./deploy";
 import * as git from "./git";
-import { type Commit, type Group, groupCommits, type SessionHead } from "./grouping";
+import { type Commit, type Group, groupCommits, type SessionOwn } from "./grouping";
 import type { ExtensionSession } from "./prifly-api";
 import { prodSha } from "./prod";
 import type { Config, State } from "./state";
@@ -52,12 +52,13 @@ export function isOdiRemote(url: string | null, repo: string): boolean {
 const FOLDER_TTL = 60 * 60_000;
 
 type Folder = { url: string | null; common: string | null; at: number };
-type Decided = { key: string; subject: string; state: DeployState };
+/** A folder's deploy state and, while it waits for the deploy, the commits its branch made. */
+type Decided = { key: string; subject: string; state: DeployState; owned: string[] };
 
 /**
  * What a poll remembers so the next one only does what changed: each folder's
- * origin URL and git dir, and each folder's deploy decision under the commits
- * it was made from.
+ * origin URL and git dir, and each folder's deploy decision (with its own
+ * commits) under the commits it was made from.
  */
 export type PollCache = { folders: Map<string, Folder>; decided: Map<string, Decided> };
 
@@ -153,17 +154,19 @@ async function decide(
   previousProd: string | null,
   state: State,
   now: number,
-): Promise<{ subject: string; state: DeployState }> {
+): Promise<{ subject: string; state: DeployState; owned: string[] }> {
   const onMaster = await git.isAncestor(cwd, head, MASTER, machine);
   const inProd = await git.isAncestor(cwd, head, prod, machine);
-  const ownCommits = head !== (await git.forkPoint(cwd, MASTER, machine));
-  const decided = deployState(onMaster, inProd, ownCommits);
+  const fork = await git.forkPoint(cwd, MASTER, machine);
+  const decided = deployState(onMaster, inProd, head !== fork);
+  // Only a session waiting for the deploy heads a group of undeployed commits.
+  const owned = decided === "waiting" ? await git.ownCommits(cwd, head, fork, machine) : [];
   if (decided === "live" && state.liveSince[head] === undefined) {
     const inPreviousProd =
       previousProd !== null && (await git.isAncestor(cwd, head, previousProd, machine));
     if (sawDeploy(previousProd, prod, inPreviousProd)) state.liveSince[head] = now;
   }
-  return { subject: await git.subject(cwd, head, machine), state: decided };
+  return { subject: await git.subject(cwd, head, machine), state: decided, owned };
 }
 
 export async function poll(
@@ -237,10 +240,13 @@ export async function poll(
   });
 
   const commits: Commit[] = await git.commitsBetween(repoDir, prod, MASTER, repo.machine);
-  const steps = await git.stepsBetween(repoDir, prod, MASTER, repo.machine);
-  const heads: SessionHead[] = rows
+  const owners: SessionOwn[] = rows
     .filter((row) => row.state === "waiting")
-    .map((row) => ({ id: row.id, title: row.title, head: row.sha }));
+    .map((row) => ({
+      id: row.id,
+      title: row.title,
+      owned: decided.get(row.cwd)?.owned ?? [],
+    }));
   return {
     repoDir,
     repoMachine: repo.machine,
@@ -250,7 +256,7 @@ export async function poll(
       prodSha: prod,
       prodSince: state.prod.since,
       count: commits.length,
-      groups: groupCommits(commits, steps, heads),
+      groups: groupCommits(commits, owners),
       sessions: rows,
       compareUrl: compareUrl(config.repo, prod),
     },
