@@ -109,33 +109,27 @@ describe("odi_releasenote_confirm previews", () => {
     expect(answer).toContain("The reader approved the release note");
   });
 
-  test("an edit is written, re-rendered, and the card shown again until confirmed", async () => {
+  test("an edit confirmed once is written, rendered once more as a check, and approved", async () => {
     fakeGit((n) => pages(`v${n}`));
-    const win = windowWith((box, shown) =>
-      shown === 1 ? box.replace("now shows its vote count", "now shows how many voted") : box,
+    const win = windowWith((box) =>
+      box.replace("now shows its vote count", "now shows how many voted"),
     );
     const folder = await draft();
     const answer = await run(win.api, folder);
-    expect(win.specs).toHaveLength(2);
+    expect(win.specs).toHaveLength(1);
     expect(calls).toHaveLength(2);
     expect(win.specs[0]?.summary).toContain("Approve this release note");
-    expect(win.specs[1]?.summary).toContain("You edited the note — check how it looks now");
-    expect(win.specs[1]?.content).toContain("how many voted");
-    expect(win.specs[1]?.previews?.[0]?.html).toBe("<p>v2 email</p>");
     expect(await read(folder, "en.md")).toContain("how many voted");
+    expect(answer).toContain("The reader approved the release note");
     expect(answer).toContain("The reader edited it first (en.md)");
   });
 
-  test("feedback on the second showing is not approval, and the edit stays in the folder", async () => {
-    fakeGit();
-    const win = windowWith((box, shown) =>
-      shown === 1 ? box.replace("vote count", "tally") : null,
-    );
-    const folder = await draft();
-    const answer = await run(win.api, folder);
-    expect(answer).toContain("did not approve");
-    expect(answer).toContain("the edit was written to the folder (en.md)");
-    expect(await read(folder, "en.md")).toContain("tally");
+  test("a confirm without an edit renders once only", async () => {
+    fakeGit((n) => pages(`v${n}`));
+    const win = windowWith((box) => box);
+    await run(win.api, await draft());
+    expect(win.specs).toHaveLength(1);
+    expect(calls).toHaveLength(1);
   });
 
   test("a failing render is an error with the whole stderr and the exit code, and no card", async () => {
@@ -154,12 +148,13 @@ describe("odi_releasenote_confirm previews", () => {
     expect(failure).not.toContain("The reader approved");
   });
 
-  test("a failed re-render after an edit ends the loop with the error", async () => {
+  test("a failed render after a confirmed edit is an error, not an approval", async () => {
     fakeGit((n) => (n === 1 ? pages("v1") : { code: 3, out: "", err: "warning\nboom" }));
-    const win = windowWith((box, shown) => (shown === 1 ? box.replace("vote", "ballot") : box));
+    const win = windowWith((box) => box.replace("vote", "ballot"));
     const failure = await run(win.api, await draft()).catch((caught: unknown) => String(caught));
-    // Only the first showing happened; the failed re-render shows no text-only card.
     expect(win.specs).toHaveLength(1);
+    expect(failure).toContain("the reader confirmed an edit (en.md, written to the folder)");
+    expect(failure).not.toContain("The reader approved");
     expect(failure).toContain("Exit code: 3");
     expect(failure).toContain("stderr:\nwarning\nboom");
     expect(failure).toContain("Post nothing");

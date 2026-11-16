@@ -184,9 +184,10 @@ describe("odi_releasenote_confirm form", () => {
     expect(written).toBe(`${JSON.stringify({ ...FORM_JSON, level: "large" }, null, 2)}\n`);
     expect(await read(folder, "en.md")).toBe(EN);
     expect(answer).toContain("The reader edited it first (release.json); the files now read:");
-    // The card was shown again with the new value, then approved unchanged.
-    expect(fake.specs).toHaveLength(2);
-    expect(fake.specs[1]?.form.find((f) => f.key === "level")?.value).toBe("large");
+    expect(answer).toContain("The reader approved the release note");
+    expect(answer).toContain("Posted as a draft on prod");
+    // One Confirm approves the edit: the card is not shown a second time.
+    expect(fake.specs).toHaveLength(1);
   });
 
   test("a ticket emptied is null, a ticket typed is kept, a text edit writes only that file", async () => {
@@ -335,6 +336,9 @@ describe("odi_releasenote_confirm", () => {
     const answer = await run(editApi(() => null).api, folder);
     expect(answer).toContain("Not done");
     expect(answer).toContain("did not approve");
+    // The extension cannot tell Cancel, feedback and a chat message apart: the answer names all three.
+    expect(answer).toContain("sent a message in the chat in its place");
+    expect(answer).not.toContain("as they said");
     expect(answer).toContain("Post nothing");
     expect(await read(folder, "en.md")).toBe(EN);
   });
