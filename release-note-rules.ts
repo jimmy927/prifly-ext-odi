@@ -14,6 +14,8 @@ export function customerVisible(path: string): boolean {
   if (EMAIL_LOGIC.test(path)) return true;
   if (path.startsWith("chrome_plugin/src/")) return !TEST.test(path);
   if (path.startsWith("webview2/")) return !TEST.test(path) && !TEST_DIR.test(path);
+  if (path.startsWith("desktop_mac/src/") || path.startsWith("desktop_mac/assets/"))
+    return !TEST.test(path);
   return false;
 }
 

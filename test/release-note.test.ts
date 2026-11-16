@@ -27,6 +27,20 @@ describe("needsReleaseNote", () => {
     expect(customerVisible("webview2/App/Main.cs")).toBe(true);
     expect(customerVisible("webview2/tests/Main.cs")).toBe(false);
   });
+  test("Artemis Desktop for macOS source and assets are customer-visible, not tests or build files", () => {
+    expect(customerVisible("desktop_mac/src/login_item.ts")).toBe(true);
+    expect(customerVisible("desktop_mac/assets/about.html")).toBe(true);
+    expect(customerVisible("desktop_mac/src/cookie_domain_filter.test.ts")).toBe(false);
+    expect(customerVisible("desktop_mac/package.json")).toBe(false);
+  });
+  test("a Mac-only change (e27cfdcb0) needs a note", () =>
+    expect(
+      needsReleaseNote([
+        "desktop_mac/src/login_item.ts",
+        "desktop_mac/src/main.ts",
+        "desktop_mac/src/menu_bar.ts",
+      ]),
+    ).toBe(true));
   test("backend, docs and an empty change are not", () => {
     expect(needsReleaseNote(["core/logic/pricing.py", "README.md"])).toBe(false);
     expect(needsReleaseNote([])).toBe(false);
