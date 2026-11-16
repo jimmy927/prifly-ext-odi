@@ -123,7 +123,7 @@ describe("nudgeReleaseNotes", () => {
     fakeGit({ [A]: ["frontend/components/x.tsx"] });
     const w = world();
     await run(w, [group(A)]);
-    expect(w.prompts[0]?.text).toContain("commit");
+    expect(w.prompts[0]?.text).toContain("Pass `commit`");
     expect(w.prompts[0]?.text).toContain("commit nothing");
     expect(w.prompts[0]?.text).not.toContain("post_release_note");
     expect(w.prompts[0]?.text).not.toContain("vault");

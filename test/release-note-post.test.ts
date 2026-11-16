@@ -60,7 +60,7 @@ describe("odi_releasenote_confirm posts on Confirm", () => {
     const answer = await call(withToken(window((box) => box).api), { folder, commit: SHA }, spawn);
     expect(spawn.calls).toHaveLength(1);
     expect(spawn.calls[0]?.cmd).toEqual([
-      "python",
+      `${CHECKOUT_DIR}/.venv/bin/python`,
       "manage.py",
       "post_release_note",
       folder,
@@ -71,6 +71,7 @@ describe("odi_releasenote_confirm posts on Confirm", () => {
     expect(spawn.calls[0]?.env["ODI_RELEASE_NOTES_TOKEN"]).toBe(TOKEN);
     expect(answer).toContain("The reader approved the release note");
     expect(answer).toContain("Posted as a draft on prod");
+    expect(answer).toContain(`${CHECKOUT_DIR}/.venv/bin/python manage.py post_release_note`);
     expect(answer).toContain("exit code 0");
     expect(answer).toContain("Created draft 7 (token [redacted])");
     expect(answer).not.toContain(TOKEN);
@@ -80,7 +81,12 @@ describe("odi_releasenote_confirm posts on Confirm", () => {
     const folder = await draft();
     const spawn = fakeSpawn();
     await call(withToken(window((box) => box).api), { folder }, spawn);
-    expect(spawn.calls[0]?.cmd).toEqual(["python", "manage.py", "post_release_note", folder]);
+    expect(spawn.calls[0]?.cmd).toEqual([
+      `${CHECKOUT_DIR}/.venv/bin/python`,
+      "manage.py",
+      "post_release_note",
+      folder,
+    ]);
   });
 
   test("the edited files are on disk when it posts", async () => {
@@ -197,6 +203,8 @@ describe("checkCommit and postNote", () => {
     expect(text).toContain("Posted as a draft");
     const call = spawn.calls[0];
     expect(call?.cmd.slice(0, 6)).toEqual(["wsl.exe", "-d", "Ubuntu", "--cd", "/home/j/odi", "--"]);
+    expect(call?.cmd.slice(6, 7)).toEqual(["/home/j/odi/.venv/bin/python"]);
+    expect(call?.cwd).not.toBe("/home/j/odi");
     expect(call?.cmd.join(" ")).not.toContain(TOKEN);
     expect(call?.env["WSLENV"]).toContain("ODI_RELEASE_NOTES_TOKEN");
     expect(call?.env["ODI_RELEASE_NOTES_TOKEN"]).toBe(TOKEN);

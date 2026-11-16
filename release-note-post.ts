@@ -7,6 +7,8 @@
  * session never sees it and never runs the command.
  */
 
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionApi } from "./prifly-api";
 
 export const TOKEN_SETTING = "releaseNotesToken";
@@ -42,7 +44,11 @@ export const bunSpawn: PostSpawn = async (cmd, { cwd, env }) => {
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  return { code, output: out + err };
+  const killed =
+    child.signalCode === null
+      ? ""
+      : `\n[killed by ${child.signalCode}: no exit within ${TIMEOUT_MS / 1000} s]`;
+  return { code, output: out + err + killed };
 };
 
 /** A landed commit's sha as typed by a session: 7 to 40 hex digits, so it cannot carry an argument. */
@@ -95,9 +101,15 @@ export async function postNote(
 ): Promise<string> {
   const args = ["manage.py", "post_release_note", target.folder];
   if (target.commit !== null) args.push("--commit", target.commit);
-  const shown = `python ${args.join(" ")}`;
+  // Each ODI checkout has its own venv; a bare `python` is the system one without Django.
+  const python =
+    target.machine !== null || platform !== "win32"
+      ? `${target.cwd.replace(/\/+$/, "")}/.venv/bin/python`
+      : join(target.cwd, ".venv", "Scripts", "python.exe");
+  const shown = `${python} ${args.join(" ")}`;
   const env: Record<string, string | undefined> = { ...process.env, [TOKEN_ENV]: token };
-  let cmd = ["python", ...args];
+  let cmd = [python, ...args];
+  let cwd = target.cwd;
   if (target.machine !== null) {
     const distro = distroOf(target.machine);
     if (distro === null || platform !== "win32")
@@ -105,10 +117,12 @@ export async function postNote(
     // wsl.exe carries the named variables into the distro without putting the token in an argument.
     env["WSLENV"] = [env["WSLENV"], TOKEN_ENV].filter(Boolean).join(":");
     cmd = ["wsl.exe", "-d", distro, "--cd", target.cwd, "--", ...cmd];
+    // --cd moves into the distro; the host-side child needs a folder that exists on this host.
+    cwd = homedir();
   }
   let ran: Spawned;
   try {
-    ran = await spawn(cmd, { cwd: target.cwd, env });
+    ran = await spawn(cmd, { cwd, env });
   } catch (caught) {
     return `Not posted: ${shown} could not run (${scrub(String(caught), token)}). The reader approved the note, but it is not on prod.`;
   }
