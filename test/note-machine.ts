@@ -26,3 +26,4 @@ export async function answerNoteScript(args: string[]): Promise<Ran | null> {
   }
   return null;
 }
+export { fakeSpawn, withToken } from "./note-token";

@@ -7,6 +7,7 @@ import type { ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, releaseNoteTools } from "../release-note-card";
 import { renderPreviews } from "../release-note-preview";
 import { answerNoteScript } from "./note-machine";
+import { fakeSpawn, withToken } from "./note-token";
 
 type Ran = { code: number; out: string; err: string };
 type Call = { cwd: string; args: string[]; machine: string | null | undefined };
@@ -121,7 +122,7 @@ describe("renderPreviews for a note drafted outside every checkout", () => {
       features: ["confirm", "confirm-edit", "confirm-previews"],
       confirmEdit: async (spec) => spec.content,
     };
-    const [tool] = releaseNoteTools(api);
+    const [tool] = releaseNoteTools(withToken(api), fakeSpawn().spawn);
     const answer = await tool?.call({ folder }, { session: "s" } as ExtensionToolContext);
     expect(answer).toContain("The reader approved");
     expect(shellCall(seen)?.cwd).toBe(CHECKOUT);

@@ -4,6 +4,8 @@
  * `prompt`, `snooze` and `dialog` are the host methods this extension needs.
  */
 
+import type { ExtensionSecretsApi } from "./prifly-secrets";
+
 export type DecorationTone = "good" | "warning" | "critical" | "info" | "muted";
 
 /** A launcher button's glow: its colour, and a line for its hover ("3 open errors"). */
@@ -538,6 +540,8 @@ export type ExtensionVaultApi = {
 export type ExtensionApi = {
   /** What this prifly accepts beyond the first version, by name: "open-url" … Absent on an older one. */
   features?: readonly string[];
+  /** This extension's own secrets ("secrets" in features), see prifly-secrets.ts. */
+  secrets?: ExtensionSecretsApi;
   /**
    * Called whenever a session's app list or any app's state changes, with that
    * session; not at activation (read `sessions()` once at start). One handler

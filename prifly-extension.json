@@ -7,6 +7,15 @@
   "bin": "bin",
   "vault": ["odi-support-api-key", "odi-prod-rabbitmq"],
   "prompt": "prompt.md",
+  "settings": [
+    {
+      "id": "releaseNotesToken",
+      "label": "Release-notes token",
+      "description": "The release-notes service account's token (writes drafts only). Kept in this extension's own secrets, never in the vault.",
+      "type": "secret",
+      "default": false
+    }
+  ],
   "snooze": [
     { "id": "deployed", "label": "Until deployed", "icon": "cloud" },
     { "id": "deployed-5m", "label": "5 min after deploy", "icon": "cloud" },

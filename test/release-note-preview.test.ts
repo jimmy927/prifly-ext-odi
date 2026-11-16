@@ -13,7 +13,7 @@ import {
   why,
   wslPath,
 } from "../release-note-preview";
-import { answerNoteScript } from "./note-machine";
+import { answerNoteScript, fakeSpawn, withToken } from "./note-machine";
 
 const JSON_TEXT = `${JSON.stringify(
   { audience: "all", level: "minor", summary_en: "Votes" },
@@ -73,7 +73,7 @@ function windowWith(edit: (box: string, shown: number) => string | null, preview
 }
 
 async function run(api: NoteCardApi, folder: string): Promise<string> {
-  const [tool] = releaseNoteTools(api);
+  const [tool] = releaseNoteTools(withToken(api), fakeSpawn().spawn);
   return (await tool?.call({ folder }, { session: "s" } as ExtensionToolContext)) ?? "";
 }
 

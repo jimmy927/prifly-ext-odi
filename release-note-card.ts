@@ -12,11 +12,19 @@
 import { basename, join, resolve } from "node:path";
 import * as git from "./git";
 import type { ConfirmFormField, ConfirmSpec, ExtensionApi, ExtensionTool } from "./prifly-api";
+import {
+  bunSpawn,
+  checkCommit,
+  NO_TOKEN,
+  type PostSpawn,
+  postNote,
+  storedToken,
+} from "./release-note-post";
 import { type Failure, locate, type Preview, renderPreviews } from "./release-note-preview";
 
 export type NoteCardApi = Pick<
   ExtensionApi,
-  "features" | "confirm" | "confirmEdit" | "confirmForm"
+  "features" | "confirm" | "confirmEdit" | "confirmForm" | "secrets"
 > &
   Partial<Pick<ExtensionApi, "sessions">>;
 
@@ -344,7 +352,12 @@ const declinedAnswer =
   "Not done: the reader did not approve the release note. Revise it as they said, then call odi_releasenote_confirm again. Post nothing.";
 
 /** The answer to the session, with what the reader changed. */
-function answerOf(original: NoteFiles, current: NoteFiles, approved: boolean): string {
+function answerOf(
+  original: NoteFiles,
+  current: NoteFiles,
+  approved: boolean,
+  posted: string,
+): string {
   const edited = changed(original, current);
   const lines = [approved ? "The reader approved the release note." : declinedAnswer];
   if (edited.length > 0) {
@@ -353,10 +366,7 @@ function answerOf(original: NoteFiles, current: NoteFiles, approved: boolean): s
       `The reader edited it ${approved ? "first" : "and the edit was written to the folder"} (${edited.join(", ")}); the files now read:\n${now}`,
     );
   }
-  if (approved)
-    lines.push(
-      `${edited.length > 0 ? "Post exactly these files" : "Post the files as they are"}: python manage.py post_release_note <folder> --commit <the sha of your landed commit on master the note describes> (leave --commit out only when the change is already live). Commit nothing; the note lives on prod, not in git.`,
-    );
+  if (approved) lines.push(posted);
   return lines.join("\n");
 }
 
@@ -407,6 +417,7 @@ async function confirmNote(
   place: Place,
   machine: string | null,
   checkout: string | null,
+  post: () => Promise<string>,
 ): Promise<string> {
   const folder = place.shown;
   const features = api.features ?? [];
@@ -424,19 +435,19 @@ async function confirmNote(
       contentLabel: "Text",
     };
     const approved = (await api.confirm?.(noteSpec(folder, original, view))) === true;
-    return answerOf(original, original, approved);
+    return answerOf(original, original, approved, approved ? await post() : "");
   }
   const done = await editLoop(api, place, machine, checkout, original, form);
-  return answerOf(original, done.current, done.approved);
+  return answerOf(original, done.current, done.approved, done.approved ? await post() : "");
 }
 
 /** The tool; the session drafts the folder in its scratchpad and calls it before posting it to prod. */
-export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
+export function releaseNoteTools(api: NoteCardApi, spawn: PostSpawn = bunSpawn): ExtensionTool[] {
   return [
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page), and en.md as an editable text with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows both files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. Post the note (post_release_note) only after the answer says the reader approved it; commit nothing.",
+        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page), and en.md as an editable text with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows both files in one editable box); they confirm (possibly after editing; the edit is written into the folder and the note shown again) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. When the reader confirms, this tool itself posts the note to prod as a draft (with the release-notes token the reader keeps in this extension's settings, which you never see) and the answer says whether it was posted; do not run post_release_note or use the vault. Commit nothing.",
       inputSchema: {
         type: "object",
         properties: {
@@ -445,6 +456,11 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
             description:
               "Absolute path of the drafted <YYYY-MM-DD>-<slug> folder (en.md, release.json, pictures) in your scratchpad.",
           },
+          commit: {
+            type: "string",
+            description:
+              "The sha (7 to 40 hex digits) of your landed commit on master that the note describes. Leave it out only when the change is already live.",
+          },
         },
         required: ["folder"],
       },
@@ -452,11 +468,26 @@ export function releaseNoteTools(api: NoteCardApi): ExtensionTool[] {
         const folder = args["folder"];
         if (typeof folder !== "string" || folder === "")
           throw new Error("folder is the absolute path of the <date>-<slug> draft folder.");
+        const commit = checkCommit(args["commit"]);
+        const token = await storedToken(api);
+        if (token === null) return NO_TOKEN;
         const session = api.sessions?.().find((one) => one.id === ctx.session);
         const machine = session?.machine ?? null;
         // A note drafted in the scratchpad is outside every checkout: the session's own renders it.
         const checkout = session?.cwd ? session.cwd : null;
-        return confirmNote(api, placeOf(folder, machine), machine, checkout);
+        const place = placeOf(folder, machine);
+        const at = locate(folder, machine);
+        // The reader's edits are on disk in the folder by the time Confirm returns, so the post reads them.
+        const post = async (): Promise<string> =>
+          checkout === null
+            ? "Not posted: this session's checkout is unknown, so post_release_note could not be run. The reader approved the note, but it is not on prod."
+            : postNote(spawn, token, {
+                folder: at.dir,
+                cwd: checkout,
+                machine: at.machine,
+                commit,
+              });
+        return confirmNote(api, place, machine, checkout, post);
       },
     },
   ];

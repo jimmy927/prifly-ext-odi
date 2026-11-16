@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import * as git from "../git";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, releaseNoteTools } from "../release-note-card";
+import { fakeSpawn, withToken } from "./note-token";
 
 const JSON_TEXT = `${JSON.stringify(
   { audience: "all", level: "minor", summary_en: "Votes" },
@@ -76,7 +77,7 @@ function windowOn(machine: string | null, edit: (box: string) => string) {
 }
 
 async function run(api: NoteCardApi, folder: string): Promise<string> {
-  const [tool] = releaseNoteTools(api);
+  const [tool] = releaseNoteTools(withToken(api), fakeSpawn().spawn);
   return (await tool?.call({ folder }, { session: "s1" } as ExtensionToolContext)) ?? "";
 }
 

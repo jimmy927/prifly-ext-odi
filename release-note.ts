@@ -23,7 +23,7 @@ export function releaseNoteNotice(commits: Commit[]): string {
     lines,
     "It touches code a customer of Artemis may see.",
     "If a customer of Artemis can see the change, draft its release note folder (a <YYYY-MM-DD>-<slug> folder with en.md and release.json) in your scratchpad, not in the repository, following .claude/skills/releasenotes/SKILL.md, then call odi_releasenote_confirm with that folder.",
-    "The developer approves the note on the card, shown as customers will see it, and confirms it, edits it, or writes feedback: on feedback revise the note and call odi_releasenote_confirm again. After the reader approved, run `python manage.py post_release_note <folder> --commit <the sha of your landed commit on master that the note describes>` (leave --commit out only when the change is already live). Commit nothing: the note lives on prod, not in git.",
+    "The developer approves the note on the card, shown as customers will see it, and confirms it, edits it, or writes feedback: on feedback revise the note and call odi_releasenote_confirm again. Pass `commit` (the sha of your landed commit on master that the note describes; leave it out only when the change is already live) to odi_releasenote_confirm: when the reader confirms, it posts the draft itself and the answer says whether it was posted. Run nothing else to post it and commit nothing: the note lives on prod, not in git.",
     "Once the commit is deployed the note is published as a draft, and product management or sales edit and approve it in the release notes staff review in Artemis before customers see it; you need to do nothing for that step.",
     'If no customer can see it, reply "no release note needed" and do nothing else.',
   ].join("\n");
