@@ -14,10 +14,12 @@ import * as git from "./git";
 import type { ConfirmFormField, ConfirmSpec, ExtensionApi, ExtensionTool } from "./prifly-api";
 import {
   bunSpawn,
+  type Check,
   checkCommit,
+  folderName,
   NO_TOKEN,
   type PostSpawn,
-  postNote,
+  postPlan,
   storedToken,
 } from "./release-note-post";
 import { type Failure, locate, type Preview, renderPreviews } from "./release-note-preview";
@@ -26,7 +28,7 @@ export type NoteCardApi = Pick<
   ExtensionApi,
   "features" | "confirm" | "confirmEdit" | "confirmForm" | "secrets"
 > &
-  Partial<Pick<ExtensionApi, "sessions">>;
+  Partial<Pick<ExtensionApi, "sessions" | "log">>;
 
 const FILES = ["en.md", "release.json"] as const;
 type FileName = (typeof FILES)[number];
@@ -177,6 +179,13 @@ export function placeOf(folder: string, machine: string | null): Place {
 
 const SUMMARY =
   "Approve this release note. Once posted and its commit is deployed, product management or sales review and approve it in Artemis before customers see it.";
+
+/** The card's summary: in replace mode it first says what Confirm does to the note already on prod. */
+export function summaryOf(folder: string, check: Check): string {
+  return check.replaceable
+    ? `Confirming replaces the note ${folderName(folder)} already on prod, which no person has edited or approved yet; its commit and ticket stay as they are. ${SUMMARY}`
+    : SUMMARY;
+}
 
 /** What the card shows besides the files: the rendered pages. */
 export type View = {
@@ -334,7 +343,7 @@ async function viewOf(
   folder: string,
   machine: string | null,
   checkout: string | null,
-  summary: string,
+  summary: Promise<string>,
 ): Promise<View> {
   if (!(api.features ?? []).includes("confirm-previews"))
     throw new Error(
@@ -342,7 +351,8 @@ async function viewOf(
     );
   const rendered = await renderPreviews(folder, machine, checkout);
   if ("failed" in rendered) throw failureError(rendered.failed);
-  return { summary, previews: rendered.previews };
+  // The check ran beside the render; the card needs both.
+  return { summary: await summary, previews: rendered.previews };
 }
 
 const changed = (a: NoteFiles, b: NoteFiles): FileName[] =>
@@ -410,9 +420,10 @@ async function editOnce(
   checkout: string | null,
   original: NoteFiles,
   form: boolean,
+  summary: Promise<string>,
 ): Promise<{ current: NoteFiles; approved: boolean }> {
   const folder = place.shown;
-  const view = await viewOf(api, folder, machine, checkout, SUMMARY);
+  const view = await viewOf(api, folder, machine, checkout, summary);
   const asked = await askEdit(api, folder, original, view, form);
   if (asked === null) return { current: original, approved: false };
   const edited = changed(asked.shown, asked.result);
@@ -438,9 +449,12 @@ async function confirmNote(
   place: Place,
   machine: string | null,
   checkout: string | null,
-  post: () => Promise<string>,
+  checking: Promise<Check>,
+  post: (check: Check) => Promise<string>,
 ): Promise<string> {
   const folder = place.shown;
+  const summary = checking.then((check) => summaryOf(folder, check));
+  const posted = async () => post(await checking);
   const features = api.features ?? [];
   const form = api.confirmForm !== undefined && features.includes("confirm-form");
   const edit = form || (api.confirmEdit !== undefined && features.includes("confirm-edit"));
@@ -452,14 +466,14 @@ async function confirmNote(
   if (!edit) {
     // No editable box: nothing can have changed, so the files are left byte for byte.
     const view = {
-      ...(await viewOf(api, folder, machine, checkout, SUMMARY)),
+      ...(await viewOf(api, folder, machine, checkout, summary)),
       contentLabel: "Text",
     };
     const approved = (await api.confirm?.(noteSpec(folder, original, view))) === true;
-    return answerOf(original, original, approved, approved ? await post() : "");
+    return answerOf(original, original, approved, approved ? await posted() : "");
   }
-  const done = await editOnce(api, place, machine, checkout, original, form);
-  return answerOf(original, done.current, done.approved, done.approved ? await post() : "");
+  const done = await editOnce(api, place, machine, checkout, original, form, summary);
+  return answerOf(original, done.current, done.approved, done.approved ? await posted() : "");
 }
 
 /** The tool; the session drafts the folder in its scratchpad and calls it before posting it to prod. */
@@ -468,7 +482,7 @@ export function releaseNoteTools(api: NoteCardApi, spawn: PostSpawn = bunSpawn):
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page), and en.md as an editable text with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows both files in one editable box); they confirm (possibly after editing: one Confirm approves the note as they left it, the edit is written into the folder and listed in the answer) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. When the reader confirms, this tool itself posts the note to prod as a draft (with the release-notes token the reader keeps in this extension's settings, which you never see) and the answer says whether it was posted; do not run post_release_note or use the vault. Commit nothing.",
+        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page), and en.md as an editable text with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows both files in one editable box); they confirm (possibly after editing: one Confirm approves the note as they left it, the edit is written into the folder and listed in the answer) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. When the reader confirms, this tool itself posts the note to prod as a draft (with the release-notes token the reader keeps in this extension's settings, which you never see) and the answer says whether it was posted; do not run post_release_note or use the vault. A folder named like an existing ODI release note that no person has edited or approved yet replaces that note on prod (the card says so; its commit and ticket stay as they are) instead of creating one; once a person has edited or approved it, it is refused and you use a new folder name. Commit nothing.",
       inputSchema: {
         type: "object",
         properties: {
@@ -498,17 +512,9 @@ export function releaseNoteTools(api: NoteCardApi, spawn: PostSpawn = bunSpawn):
         const checkout = session?.cwd ? session.cwd : null;
         const place = placeOf(folder, machine);
         const at = locate(folder, machine);
-        // The reader's edits are on disk in the folder by the time Confirm returns, so the post reads them.
-        const post = async (): Promise<string> =>
-          checkout === null
-            ? "Not posted: this session's checkout is unknown, so post_release_note could not be run. The reader approved the note, but it is not on prod."
-            : postNote(spawn, token, {
-                folder: at.dir,
-                cwd: checkout,
-                machine: at.machine,
-                commit,
-              });
-        return confirmNote(api, place, machine, checkout, post);
+        // The check starts now, beside the previews; the post reads the reader's edits from the folder.
+        const { checking, post } = postPlan(spawn, token, at, checkout, commit, api.log?.bind(api));
+        return confirmNote(api, place, machine, checkout, checking, post);
       },
     },
   ];

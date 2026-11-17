@@ -6,16 +6,26 @@ export const CHECKOUT_DIR = "/work/odi";
 
 export type SpawnCall = { cmd: string[]; cwd: string; env: Record<string, string | undefined> };
 
-/** A spawn that records its calls and answers `answer`; nothing real runs. */
+/** What `--check` answers unless a test says otherwise: the note is not on prod. */
+export const NOT_THERE = { code: 0, output: "not replaceable x\n" };
+
+/**
+ * A spawn that answers `answer` to the post and `check` to `--check`; nothing
+ * real runs. `calls` holds the posts only (create or `--replace`), `checks` the `--check` runs.
+ */
 export function fakeSpawn(
   answer: { code: number; output: string } = { code: 0, output: "Created draft 7\n" },
-): { spawn: PostSpawn; calls: SpawnCall[] } {
+  check: { code: number; output: string } = NOT_THERE,
+): { spawn: PostSpawn; calls: SpawnCall[]; checks: SpawnCall[] } {
   const calls: SpawnCall[] = [];
+  const checks: SpawnCall[] = [];
   return {
     calls,
+    checks,
     spawn: async (cmd, { cwd, env }) => {
-      calls.push({ cmd, cwd, env });
-      return answer;
+      const checking = cmd.includes("--check");
+      (checking ? checks : calls).push({ cmd, cwd, env });
+      return checking ? check : answer;
     },
   };
 }
