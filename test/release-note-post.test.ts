@@ -256,12 +256,10 @@ describe("checkNote parses --check", () => {
     const failed = "failed" in old ? String(old.failed) : "";
     expect(failed).toContain("unrecognized arguments: --check");
     expect(failed).not.toContain(TOKEN);
-    expect((await run({ code: 0, output: "maybe\n" })) as { failed: string }).toHaveProperty(
-      "failed",
-    );
-    expect(await run({ code: 0, output: "replaceable a\nreplaceable b\n" })).toMatchObject({
-      replaceable: false,
-    });
+    for (const output of ["maybe\n", "replaceable a\nreplaceable b\n"]) {
+      const other = (await run({ code: 0, output })) as { failed: string | null };
+      expect(other.failed).toContain('answered neither "replaceable <folder>"');
+    }
     const thrown = await checkNote(
       async () => {
         throw new Error(`boom ${TOKEN}`);
