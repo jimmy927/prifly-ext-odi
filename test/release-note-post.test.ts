@@ -210,6 +210,62 @@ describe("checkCommit and postNote", () => {
     expect(call?.env["ODI_RELEASE_NOTES_TOKEN"]).toBe(TOKEN);
   });
 
+  test("placeholder settings secrets and a localhost DB host fill what the env lacks, WSLENV lists them", async () => {
+    const names = [
+      "DJANGO_SECRET_KEY",
+      "DJANGO_SALT_KEY",
+      "DATABASES_DEFAULT_PASSWORD",
+      "DATABASES_DEFAULT_HOST",
+    ];
+    const saved = names.map((n) => process.env[n]);
+    for (const n of names) delete process.env[n];
+    try {
+      const spawn = fakeSpawn();
+      const target = { folder: "/f", cwd: "/home/j/odi", machine: "wsl-Ubuntu", commit: null };
+      await postNote(spawn.spawn, TOKEN, target, "win32");
+      const env = spawn.calls[0]?.env ?? {};
+      expect(env["DJANGO_SECRET_KEY"]).toBeTruthy();
+      expect(env["DJANGO_SALT_KEY"]).toBeTruthy();
+      expect(env["DATABASES_DEFAULT_PASSWORD"]).toBeTruthy();
+      expect(env["DATABASES_DEFAULT_HOST"]).toBe("127.0.0.1");
+      const wslenv = (env["WSLENV"] ?? "").split(":");
+      for (const n of ["ODI_RELEASE_NOTES_TOKEN", ...names]) expect(wslenv).toContain(n);
+    } finally {
+      names.forEach((n, i) => {
+        const v = saved[i];
+        if (v === undefined) delete process.env[n];
+        else process.env[n] = v;
+      });
+    }
+  });
+
+  test("values already in the env are kept, empty ones are replaced, and kept ones stay out of WSLENV", async () => {
+    const names = ["DJANGO_SECRET_KEY", "DATABASES_DEFAULT_HOST", "DJANGO_SALT_KEY"];
+    const saved = names.map((n) => process.env[n]);
+    process.env["DJANGO_SECRET_KEY"] = "real-secret";
+    process.env["DATABASES_DEFAULT_HOST"] = "db.example";
+    process.env["DJANGO_SALT_KEY"] = "";
+    try {
+      const spawn = fakeSpawn();
+      const target = { folder: "/f", cwd: "/home/j/odi", machine: "wsl-Ubuntu", commit: null };
+      await postNote(spawn.spawn, TOKEN, target, "win32");
+      const env = spawn.calls[0]?.env ?? {};
+      expect(env["DJANGO_SECRET_KEY"]).toBe("real-secret");
+      expect(env["DATABASES_DEFAULT_HOST"]).toBe("db.example");
+      expect(env["DJANGO_SALT_KEY"]).toBe("unused-by-post_release_note");
+      const wslenv = (env["WSLENV"] ?? "").split(":");
+      expect(wslenv).not.toContain("DJANGO_SECRET_KEY");
+      expect(wslenv).not.toContain("DATABASES_DEFAULT_HOST");
+      expect(wslenv).toContain("DJANGO_SALT_KEY");
+    } finally {
+      names.forEach((n, i) => {
+        const v = saved[i];
+        if (v === undefined) delete process.env[n];
+        else process.env[n] = v;
+      });
+    }
+  });
+
   test("a remote machine this host cannot reach is not posted", async () => {
     const spawn = fakeSpawn();
     const target = { folder: "/f", cwd: "/c", machine: "wsl-ubuntu", commit: null };
