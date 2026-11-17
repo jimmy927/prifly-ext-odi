@@ -14,7 +14,6 @@ import type { ExtensionApi } from "./prifly-api";
 export const TOKEN_SETTING = "releaseNotesToken";
 export const TOKEN_ENV = "ODI_RELEASE_NOTES_TOKEN";
 
-/** The answer, exactly, when no token is stored: one line, and no card is shown. */
 /** Placeholders so ODI's settings import in a checkout without secrets; the command never uses them. */
 const SETTINGS_DEFAULTS: Record<string, string> = {
   DJANGO_SECRET_KEY: "unused-by-post_release_note",
@@ -23,6 +22,7 @@ const SETTINGS_DEFAULTS: Record<string, string> = {
   DATABASES_DEFAULT_HOST: "127.0.0.1",
 };
 
+/** The answer, exactly, when no token is stored: one line, and no card is shown. */
 export const NO_TOKEN =
   "No release-notes token: add it in Settings → Extensions → ODI deploys → Release-notes token.";
 
