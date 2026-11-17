@@ -14,6 +14,14 @@ import type { ExtensionApi } from "./prifly-api";
 export const TOKEN_SETTING = "releaseNotesToken";
 export const TOKEN_ENV = "ODI_RELEASE_NOTES_TOKEN";
 
+/** Placeholders so ODI's settings import in a checkout without secrets; the command never uses them. */
+const SETTINGS_DEFAULTS: Record<string, string> = {
+  DJANGO_SECRET_KEY: "unused-by-post_release_note",
+  DJANGO_SALT_KEY: "unused-by-post_release_note",
+  DATABASES_DEFAULT_PASSWORD: "unused-by-post_release_note",
+  DATABASES_DEFAULT_HOST: "127.0.0.1",
+};
+
 /** The answer, exactly, when no token is stored: one line, and no card is shown. */
 export const NO_TOKEN =
   "No release-notes token: add it in Settings → Extensions → ODI deploys → Release-notes token.";
@@ -125,6 +133,15 @@ async function runCommand(
       : join(target.cwd, ".venv", "Scripts", "python.exe");
   const shown = `${python} ${args.join(" ")}`;
   const env: Record<string, string | undefined> = { ...process.env, [TOKEN_ENV]: token };
+  // post_release_note only POSTs to prod over HTTP, but Django settings refuse to import without
+  // these secrets (a worktree has no local_passwords.py or .env) and default the DB host to prod.
+  // Fill only what is unset or empty, never overwrite, and pin the DB host to localhost.
+  const added = [TOKEN_ENV];
+  for (const [name, value] of Object.entries(SETTINGS_DEFAULTS)) {
+    if (env[name]) continue;
+    env[name] = value;
+    added.push(name);
+  }
   let cmd = [python, ...args];
   let cwd = target.cwd;
   if (target.machine !== null) {
@@ -135,7 +152,7 @@ async function runCommand(
         message: `Not posted: the checkout is on ${target.machine}, which this host cannot run a command on. The reader approved the note, but it is not on prod.`,
       };
     // wsl.exe carries the named variables into the distro without putting the token in an argument.
-    env["WSLENV"] = [env["WSLENV"], TOKEN_ENV].filter(Boolean).join(":");
+    env["WSLENV"] = [env["WSLENV"], ...added].filter(Boolean).join(":");
     cmd = ["wsl.exe", "-d", distro, "--cd", target.cwd, "--", ...cmd];
     // --cd moves into the distro; the host-side child needs a folder that exists on this host.
     cwd = homedir();
