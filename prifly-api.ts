@@ -4,7 +4,15 @@
  * `prompt`, `snooze` and `dialog` are the host methods this extension needs.
  */
 
+import type {
+  ConfirmAlternative,
+  ConfirmFormField,
+  ConfirmMail,
+  ConfirmPicked,
+} from "./prifly-confirm";
 import type { ExtensionSecretsApi } from "./prifly-secrets";
+
+export type { ConfirmAlternative, ConfirmFormField, ConfirmMail, ConfirmPicked };
 
 export type DecorationTone = "good" | "warning" | "critical" | "info" | "muted";
 
@@ -458,36 +466,13 @@ export type ConfirmSpec = {
    * `api.features` includes "confirm-form".
    */
   form?: ConfirmFormField[];
-};
-
-/**
- * One field of a confirm card's form (`ConfirmSpec.form`): a line of `text`
- * (the default), a `textarea` drawn the card's full width, a `choice` among
- * `options`, or a `date` (YYYY-MM-DD). A `required` one left empty keeps
- * Confirm off and says so.
- */
-export type ConfirmFormField = {
-  key: string;
-  label: string;
-  kind?: "text" | "textarea" | "choice" | "date";
-  value: string;
-  options?: { value: string; label: string }[];
-  required?: boolean;
-  /** A line under the field. */
-  hint?: string;
-};
-
-/** A mail drawn as the recipient will see it. */
-export type ConfirmMail = {
-  from?: string;
-  to: string;
-  subject: string;
-  draft?: boolean;
-  /** The plain text: drawn when there is no `html`. */
-  text: string;
-  /** `cid:` references resolve to `images` by `id`; nothing else is loaded. */
-  html?: string;
-  images?: { id: string; mimeType: string; bytes: Uint8Array }[];
+  /**
+   * Extra buttons beside Confirm and Cancel: a click resolves the call with
+   * `{ alternative: id }` (`ConfirmPicked`) instead of its usual value. Where
+   * `api.features` includes "confirm-alternatives"; an older prifly ignores
+   * them and never answers with one.
+   */
+  alternatives?: ConfirmAlternative[];
 };
 
 /** What an extension tool asks the reader: prifly's pick card. */
@@ -681,7 +666,7 @@ export type ExtensionApi = {
    * running with Confirm and Cancel; true only on Confirm. Where
    * `api.features` includes "confirm"; absent on an older prifly.
    */
-  confirm?: (spec: ConfirmSpec) => Promise<boolean>;
+  confirm?: (spec: ConfirmSpec) => Promise<boolean | ConfirmPicked>;
   /**
    * `confirm` with the text the reader may change: `content` (required) is
    * drawn as an editable box. Resolves with the text as the reader left it on
@@ -689,7 +674,7 @@ export type ExtensionApi = {
    * the reader's note). Where `api.features` includes "confirm-edit"; absent
    * on an older prifly.
    */
-  confirmEdit?: (spec: ConfirmSpec & { content: string }) => Promise<string | null>;
+  confirmEdit?: (spec: ConfirmSpec & { content: string }) => Promise<string | null | ConfirmPicked>;
   /**
    * `confirm` with a form the reader fills in: the same card, `form`'s
    * fields drawn in place of `content` (in its tab, with `previews`).
@@ -700,7 +685,7 @@ export type ExtensionApi = {
    */
   confirmForm?: (
     spec: ConfirmSpec & { form: ConfirmFormField[] },
-  ) => Promise<Record<string, string> | null>;
+  ) => Promise<Record<string, string> | null | ConfirmPicked>;
   /** A line in the host's log, under `ext.<id>.<event>`. */
   log(event: string, fields?: Record<string, string | number | boolean | null>): void;
   /** The extension's own folder: where it keeps its config. */

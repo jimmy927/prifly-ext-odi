@@ -165,6 +165,12 @@ export function subject(cwd: string, sha: string, machine?: Machine): Promise<st
   return ok(cwd, ["log", "-1", "--format=%s", sha], machine);
 }
 
+/** The checkout's `user.name`, or null when none is set. */
+export async function userName(cwd: string, machine?: Machine): Promise<string | null> {
+  const { code, out } = await run(cwd, ["config", "user.name"], machine);
+  return code === 0 && out !== "" ? out : null;
+}
+
 /** The one place all worktrees of a checkout share; a fetch there serves every one. */
 export async function commonDir(cwd: string, machine?: Machine): Promise<string | null> {
   const { code, out } = await run(

@@ -105,35 +105,31 @@ export const folderName = (folder: string): string =>
 
 type Ran =
   | { started: true; shown: string; code: number; output: string }
-  | { started: false; message: string };
+  /** `why` finishes "Not ...: " sentences, already scrubbed. */
+  | { started: false; why: string };
 
 /**
- * Run `post_release_note` in one of its three modes and return what it
- * printed. The token is in the child's environment only (for a WSL checkout,
- * passed through WSLENV, never as an argument), and every occurrence of it in
- * the output is replaced. `--commit` goes only with create; `--replace` never
- * carries it. A failed start or a machine this host cannot reach is
- * `started: false`, its message already scrubbed.
+ * Run `manage.py <args>` in the checkout and return what it printed. The
+ * token is in the child's environment only (for a WSL checkout, passed
+ * through WSLENV, never as an argument), and every occurrence of it in the
+ * output is replaced. A failed start or a machine this host cannot reach is
+ * `started: false`.
  */
-async function runCommand(
+async function runManage(
   spawn: PostSpawn,
   token: string,
-  target: Target,
-  mode: Mode,
+  at: { cwd: string; machine: string | null },
+  args: string[],
   platform: string,
 ): Promise<Ran> {
-  const args = ["manage.py", "post_release_note", target.folder];
-  if (mode === "check") args.push("--check");
-  else if (mode === "replace") args.push("--replace");
-  else if (target.commit !== null) args.push("--commit", target.commit);
   // Each ODI checkout has its own venv; a bare `python` is the system one without Django.
   const python =
-    target.machine !== null || platform !== "win32"
-      ? `${target.cwd.replace(/\/+$/, "")}/.venv/bin/python`
-      : join(target.cwd, ".venv", "Scripts", "python.exe");
+    at.machine !== null || platform !== "win32"
+      ? `${at.cwd.replace(/\/+$/, "")}/.venv/bin/python`
+      : join(at.cwd, ".venv", "Scripts", "python.exe");
   const shown = `${python} ${args.join(" ")}`;
   const env: Record<string, string | undefined> = { ...process.env, [TOKEN_ENV]: token };
-  // post_release_note only POSTs to prod over HTTP, but Django settings refuse to import without
+  // The commands only POST to prod over HTTP, but Django settings refuse to import without
   // these secrets (a worktree has no local_passwords.py or .env) and default the DB host to prod.
   // Fill only what is unset or empty, never overwrite, and pin the DB host to localhost.
   const added = [TOKEN_ENV];
@@ -143,17 +139,17 @@ async function runCommand(
     added.push(name);
   }
   let cmd = [python, ...args];
-  let cwd = target.cwd;
-  if (target.machine !== null) {
-    const distro = distroOf(target.machine);
+  let cwd = at.cwd;
+  if (at.machine !== null) {
+    const distro = distroOf(at.machine);
     if (distro === null || platform !== "win32")
       return {
         started: false,
-        message: `Not posted: the checkout is on ${target.machine}, which this host cannot run a command on. The reader approved the note, but it is not on prod.`,
+        why: `the checkout is on ${at.machine}, which this host cannot run a command on.`,
       };
     // wsl.exe carries the named variables into the distro without putting the token in an argument.
     env["WSLENV"] = [env["WSLENV"], ...added].filter(Boolean).join(":");
-    cmd = ["wsl.exe", "-d", distro, "--cd", target.cwd, "--", ...cmd];
+    cmd = ["wsl.exe", "-d", distro, "--cd", at.cwd, "--", ...cmd];
     // --cd moves into the distro; the host-side child needs a folder that exists on this host.
     cwd = homedir();
   }
@@ -161,11 +157,35 @@ async function runCommand(
     const ran = await spawn(cmd, { cwd, env });
     return { started: true, shown, code: ran.code, output: scrub(ran.output, token).trim() };
   } catch (caught) {
-    return {
-      started: false,
-      message: `Not posted: ${shown} could not run (${scrub(String(caught), token)}). The reader approved the note, but it is not on prod.`,
-    };
+    return { started: false, why: `${shown} could not run (${scrub(String(caught), token)}).` };
   }
+}
+
+/**
+ * Run `post_release_note` in one of its three modes. `--commit` goes only
+ * with create; `--replace` never carries it. A start that failed is
+ * `started: false`, its message about the approved note that is not on prod.
+ */
+async function runCommand(
+  spawn: PostSpawn,
+  token: string,
+  target: Target,
+  mode: Mode,
+  platform: string,
+): Promise<
+  | { started: true; shown: string; code: number; output: string }
+  | { started: false; message: string }
+> {
+  const args = ["manage.py", "post_release_note", target.folder];
+  if (mode === "check") args.push("--check");
+  else if (mode === "replace") args.push("--replace");
+  else if (target.commit !== null) args.push("--commit", target.commit);
+  const ran = await runManage(spawn, token, target, args, platform);
+  if (ran.started) return ran;
+  return {
+    started: false,
+    message: `Not posted: ${ran.why} The reader approved the note, but it is not on prod.`,
+  };
 }
 
 const orNone = (output: string): string => (output === "" ? "(no output)" : output);
@@ -285,4 +305,59 @@ export async function postNote(
       ? `Replaced on prod: ${name} (${ran.shown}, exit code 0).`
       : `Posted as a draft on prod: ${ran.shown} (exit code 0).`;
   return `${head} Output:\n${orNone(ran.output)}\nCommit nothing; the note lives on prod, not in git.`;
+}
+
+/**
+ * Record on prod that these landed commits need no release note
+ * (`manage.py skip_release_note`; it prints `skipped <sha>` or `already
+ * skipped <sha>` per sha), and say what happened, as text for the session. A
+ * non-zero exit, a failed start or a machine this host cannot reach says
+ * "Not recorded". `subject` goes along only when given (one commit).
+ */
+export async function skipCommits(
+  spawn: PostSpawn,
+  token: string,
+  at: { cwd: string; machine: string | null },
+  shas: string[],
+  reason: string,
+  decidedBy: string,
+  subject?: string,
+  platform: string = process.platform,
+): Promise<string> {
+  const args = [
+    "manage.py",
+    "skip_release_note",
+    ...shas,
+    // The equals form keeps a value that starts with "-" from being read as an option.
+    `--reason=${reason}`,
+    `--decided-by=${decidedBy}`,
+  ];
+  if (subject !== undefined && subject !== "") args.push(`--subject=${subject}`);
+  const ran = await runManage(spawn, token, at, args, platform);
+  if (!ran.started) return `Not recorded: ${ran.why} Nothing was recorded on prod.`;
+  if (ran.code !== 0) {
+    if (ran.output.includes("Unknown command"))
+      return "Not recorded: the session's ODI checkout predates `skip_release_note` (Django: Unknown command). Merge origin/master into it and try again. Nothing was recorded on prod.";
+    return `Not recorded: ${ran.shown} exited with code ${ran.code}. Output:\n${orNone(ran.output)}`;
+  }
+  const lines = ran.output.split("\n").map((line) => line.trim());
+  const found = shas.map((sha) => {
+    const seen = (prefix: string) =>
+      lines.some((line) => {
+        if (!line.startsWith(prefix)) return false;
+        const printed = line.slice(prefix.length).trim().toLowerCase();
+        return (
+          printed !== "" &&
+          (printed.startsWith(sha.toLowerCase()) || sha.toLowerCase().startsWith(printed))
+        );
+      });
+    const short = sha.slice(0, 7);
+    if (seen("already skipped ")) return `${short}: already skipped on prod`;
+    if (seen("skipped ")) return `${short}: skipped on prod`;
+    return `${short}: not confirmed (no "skipped" line for it in the output)`;
+  });
+  const head = found.some((line) => line.includes("not confirmed"))
+    ? "Not all recorded:"
+    : "Recorded on prod:";
+  return `${head}\n${found.join("\n")}\nCommit nothing; the decision lives on prod, not in git.`;
 }

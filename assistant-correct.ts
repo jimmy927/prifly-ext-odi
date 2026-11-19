@@ -154,10 +154,13 @@ async function ask(
 ): Promise<string | null> {
   const features = api.features ?? [];
   const shown = spec(card);
-  if (api.confirmEdit !== undefined && features.includes("confirm-edit"))
-    return await api.confirmEdit(shown);
+  // No alternatives are passed, so an object answer cannot come; it counts as no.
+  if (api.confirmEdit !== undefined && features.includes("confirm-edit")) {
+    const edited = await api.confirmEdit(shown);
+    return typeof edited === "string" ? edited : null;
+  }
   if (api.confirm !== undefined && features.includes("confirm"))
-    return (await api.confirm(shown)) ? shown.content : null;
+    return (await api.confirm(shown)) === true ? shown.content : null;
   const picked = await ctx.pick({
     title: `Send ${card.about.user_name} this corrected answer as a staff reply? They are emailed at once.`,
     columns: ["Reason", "Original answer", "Corrected answer", "Pictures"],

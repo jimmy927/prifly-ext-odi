@@ -108,7 +108,8 @@ describe("nudgeReleaseNotes", () => {
     expect(w.prompts[0]?.text).toContain(
       "product management or sales edit and approve it in the release notes staff review in Artemis",
     );
-    expect(w.prompts[0]?.text).toContain("no release note needed");
+    expect(w.prompts[0]?.text).toContain("call odi_releasenote_skip with commits [aaaaaaa]");
+    expect(w.prompts[0]?.text).not.toContain("no release note needed");
     expect(w.at.state.releaseNotes.asked).toEqual([A]);
   });
   test("several commits of one group make one notice", async () => {
