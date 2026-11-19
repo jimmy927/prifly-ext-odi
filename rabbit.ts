@@ -6,10 +6,11 @@
  * GETs the management API's /api/consumers.
  */
 
+import { SETTINGS_PLACE } from "./own-secret";
 import type { ExtensionTool } from "./prifly-api";
 
-/** The Vault entry holding a RabbitMQ user with the monitoring tag, as `user:password` or ODI's broker URL; the manifest names it under `vault`. */
-export const RABBIT_ENTRY = "odi-prod-rabbitmq";
+/** What the key is called in messages: the extension's `rabbitUrl` secret setting (own-secret.ts). */
+export const RABBIT_KEY = "Prod RabbitMQ URL";
 export const RABBIT_URL = "http://100.94.204.91:15672/api/consumers";
 const TIMEOUT_MS = 10_000;
 
@@ -25,14 +26,15 @@ export type Consumer = {
 export type Tailnet = { addresses: string[]; missing: boolean };
 
 export type RabbitDeps = {
-  readVault: (name: string) => Promise<string | null>;
+  /** The key now, `user:password` or ODI's broker URL; null when none is set. */
+  readKey: () => Promise<string | null>;
   fetch: typeof fetch;
   tailnet: () => Promise<Tailnet>;
 };
 
 export const MISSING_ENTRY = [
-  `The Vault entry ${RABBIT_ENTRY} is missing, so prod's RabbitMQ cannot be asked.`,
-  `The reader files it in prifly's Vault: an api-token entry named ${RABBIT_ENTRY} at level 1, whose token is user:password, or the broker URL from ODI's .env CELERY_BROKER_URL, of a RabbitMQ user with the management or monitoring tag on prod.`,
+  `The ${RABBIT_KEY} key is missing, so prod's RabbitMQ cannot be asked.`,
+  `The reader adds it in ${SETTINGS_PLACE} (${RABBIT_KEY}): user:password, or the broker URL from ODI's .env CELERY_BROKER_URL, of a RabbitMQ user with the management or monitoring tag on prod.`,
 ].join("\n");
 
 /** Addresses from `tailscale ip` output: one per line, v4 and v6; anything else is dropped. */
@@ -148,11 +150,11 @@ export function basicAuth(token: string): string | null {
 
 /** What the tool answers; errors that the reader can act on are answers, not throws. */
 export async function prodConsumers(deps: RabbitDeps, signal?: AbortSignal): Promise<string> {
-  const token = await deps.readVault(RABBIT_ENTRY);
+  const token = await deps.readKey();
   if (token === null || token.trim() === "") return MISSING_ENTRY;
   const auth = basicAuth(token);
   if (auth === null)
-    return `The Vault entry ${RABBIT_ENTRY} is neither user:password (no colon in the token) nor an amqp:// or amqps:// broker URL with both a user and a password. Replace it with user:password, or the broker URL from ODI's .env CELERY_BROKER_URL.`;
+    return `The ${RABBIT_KEY} key in ${SETTINGS_PLACE} is neither user:password (no colon in the token) nor an amqp:// or amqps:// broker URL with both a user and a password. Replace it with user:password, or the broker URL from ODI's .env CELERY_BROKER_URL.`;
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   let response: Response;
   try {
@@ -167,15 +169,15 @@ export async function prodConsumers(deps: RabbitDeps, signal?: AbortSignal): Pro
     return `Could not reach prod's RabbitMQ management API (${RABBIT_URL}): ${message}`;
   }
   if (response.status === 401 || response.status === 403)
-    return `Prod's RabbitMQ refused the credentials (HTTP ${response.status}): the Vault entry ${RABBIT_ENTRY} holds a wrong user:password, or a user without the management or monitoring tag.`;
+    return `Prod's RabbitMQ refused the credentials (HTTP ${response.status}): the ${RABBIT_KEY} key in ${SETTINGS_PLACE} holds a wrong user:password, or a user without the management or monitoring tag.`;
   if (!response.ok) return `Prod's RabbitMQ management API answered HTTP ${response.status}.`;
   const consumers = parseConsumers(await response.json());
   return formatConsumers(consumers, await deps.tailnet());
 }
 
-/** The tool; the vault is read at each call, so a newly filed entry works at once. */
+/** The tool; the key is read at each call, so a newly added or replaced key works at once. */
 export function rabbitTool(
-  readVault: (name: string) => Promise<string | null>,
+  readKey: () => Promise<string | null>,
   deps: Partial<Pick<RabbitDeps, "fetch" | "tailnet">> = {},
 ): ExtensionTool {
   return {
@@ -186,7 +188,7 @@ export function rabbitTool(
     call: (_args, ctx) =>
       prodConsumers(
         {
-          readVault,
+          readKey,
           fetch: deps.fetch ?? fetch,
           tailnet: deps.tailnet ?? tailscaleAddresses,
         },

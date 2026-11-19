@@ -14,6 +14,20 @@
       "description": "The release-notes service account's token (writes drafts only). Kept in this extension's own secrets, never in the vault.",
       "type": "secret",
       "default": false
+    },
+    {
+      "id": "supportApiKey",
+      "label": "Support API key",
+      "description": "A staff account's support API key, issued in Artemis Web → Settings → API keys. Kept in this extension's own secrets.",
+      "type": "secret",
+      "default": false
+    },
+    {
+      "id": "rabbitUrl",
+      "label": "Prod RabbitMQ URL",
+      "description": "The broker URL from ODI's .env CELERY_BROKER_URL, or user:password, of a RabbitMQ user with the management or monitoring tag on prod. Kept in this extension's own secrets.",
+      "type": "secret",
+      "default": false
     }
   ],
   "snooze": [
@@ -28,7 +42,7 @@
       "id": "support",
       "label": "From an ODI support ticket…",
       "icon": "artemis",
-      "description": "The /support queue, read with the support API key in prifly's Vault. The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
+      "description": "The /support queue, read with the support API key in this extension's settings. The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
       "searchPlaceholder": "Filter by title, reporter, group or #id…"
     }
   ],

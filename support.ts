@@ -9,16 +9,18 @@
  * ODI checkout. The ticket then rides on that session's banner, where its menu
  * sets its status.
  *
- * There is no login. The queue is read with the support API key in prifly's
- * Vault: an api-token entry `odi-support-api-key` at level 1, issued from
- * Artemis Web → Settings → API keys and named under `vault` in the manifest.
- * It is read from the Vault for every call and never kept. Without it, or
+ * There is no login. The queue is read with the support API key in this
+ * extension's own secret setting `supportApiKey` (Settings → Extensions → ODI
+ * deploys), issued from Artemis Web → Settings → API keys. A key already in
+ * the Vault as `odi-support-api-key` is copied into the setting on first use
+ * (`own-secret.ts`). It is read for every call and never kept. Without it, or
  * when Artemis Web refuses it, the board is one row saying what to do in the
- * Vault. Which tickets each session was started from or linked to — a card's
+ * settings. Which tickets each session was started from or linked to — a card's
  * "Link to session…" opens prifly's session picker — is `support.json`.
  */
 
 import { dirname, join } from "node:path";
+import { OLD_SUPPORT_ENTRY, ownSecret, SETTINGS_PLACE, SUPPORT_FIELD } from "./own-secret";
 import type {
   ActionPicked,
   Decoration,
@@ -72,21 +74,17 @@ import {
 /** The manifest's `launch` id. */
 export const LAUNCHER = "support";
 
-/** The Vault entry the support API key is read from; the manifest names it under `vault`. */
-export const VAULT_ENTRY = "odi-support-api-key";
-
 /** The one row of the board while there is no usable key. */
-const SETUP_KEY = "setup:odi-vault-key";
+const SETUP_KEY = "setup:odi-support-key";
 
-/** There is no key to read: no such Vault entry, or this prifly has no Vault. */
+/** There is no key to read: neither the extension's secret nor the old Vault entry holds one. */
 export class KeyMissing extends Error {
   constructor() {
     super(MISSING_TEXT);
   }
 }
 
-const MISSING_TEXT =
-  "Add the support API key to prifly's Vault as an api-token entry named odi-support-api-key at level 1. Issue it from Artemis Web → Settings → API keys.";
+const MISSING_TEXT = `Add the support API key in ${SETTINGS_PLACE} (Support API key). Issue it from Artemis Web → Settings → API keys.`;
 
 /** Big enough for a phone screenshot, small enough for a frame on the socket. */
 const PICTURE_LIMIT = 4_000_000;
@@ -154,10 +152,10 @@ export function unlinkTicket(saved: Saved, sessionId: string, id: string): void 
   else saved.links[sessionId] = ids;
 }
 
-/** The key, read from the Vault now: never kept, so a replaced or removed entry takes effect at once. */
+/** The key, read now: never kept, so a replaced or removed key takes effect at once. */
 export async function creds(at: Support): Promise<Creds> {
-  const token = (await at.api.vault?.read(VAULT_ENTRY))?.trim();
-  if (token === undefined || token === "") throw new KeyMissing();
+  const token = await ownSecret(at.api, SUPPORT_FIELD, OLD_SUPPORT_ENTRY);
+  if (token === null) throw new KeyMissing();
   return { base: at.base, token };
 }
 
@@ -276,7 +274,7 @@ export async function supportChoices(
     await reloadSupport(at);
   } catch (caught) {
     if (caught instanceof KeyMissing)
-      return [setupRow("Add the support API key to the Vault", MISSING_TEXT)];
+      return [setupRow("Add the support API key in Settings", MISSING_TEXT)];
     if (caught instanceof KeyRefused)
       return [setupRow("Artemis Web refused the support API key", caught.message)];
     if (caught instanceof KeyForbidden)

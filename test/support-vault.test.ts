@@ -36,7 +36,7 @@ function onlyRow(answer: LaunchChoice[] | LaunchBoard): LaunchChoice {
   return rows[0] as LaunchChoice;
 }
 
-describe("the support API key from prifly's Vault", () => {
+describe("the support API key from the old Vault entry (migration)", () => {
   test("an entry present: the queue is fetched with Authorization: Token <key>", async () => {
     const seen = fakeFetch(200, []);
     const asked: string[] = [];
@@ -55,21 +55,21 @@ describe("the support API key from prifly's Vault", () => {
   test("the vault returning null: the missing-entry row, and nothing is fetched", async () => {
     const seen = fakeFetch(200);
     const row = onlyRow(await supportChoices(await support({ read: async () => null }), ""));
-    expect(row.title).toBe("Add the support API key to the Vault");
-    expect(row.detail).toContain("odi-support-api-key");
-    expect(row.detail).toContain("level 1");
+    expect(row.title).toBe("Add the support API key in Settings");
+    expect(row.detail).toContain("Settings → Extensions → ODI deploys");
+    expect(row.detail).not.toContain("Vault");
     expect(row.detail).toContain("Artemis Web → Settings → API keys");
     expect(seen.auths).toEqual([]);
   });
 
   test("no api.vault (an older prifly): the same missing-entry row", async () => {
     const row = onlyRow(await supportChoices(await support(undefined), ""));
-    expect(row.title).toBe("Add the support API key to the Vault");
+    expect(row.title).toBe("Add the support API key in Settings");
   });
 
   test("a blank entry counts as missing", async () => {
     const row = onlyRow(await supportChoices(await support({ read: async () => "  \n" }), ""));
-    expect(row.title).toBe("Add the support API key to the Vault");
+    expect(row.title).toBe("Add the support API key in Settings");
   });
 
   test("401: the refused-key row says to replace it with a fresh one", async () => {
@@ -77,7 +77,7 @@ describe("the support API key from prifly's Vault", () => {
     const row = onlyRow(await supportChoices(await support({ read: async () => "old" }), ""));
     expect(row.title).toBe("Artemis Web refused the support API key");
     expect(row.detail).toContain("revoked or wrong");
-    expect(row.detail).toContain("Replace it in the Vault");
+    expect(row.detail).toContain("Replace it in Settings → Extensions → ODI deploys");
     expect(row.detail).toContain("Artemis Web → Settings → API keys");
   });
 
@@ -104,8 +104,8 @@ describe("the support API key from prifly's Vault", () => {
 
   test("picking the set-up row starts nothing and repeats what to do", async () => {
     const at = await support(undefined);
-    const launch = await supportLaunch(at, "setup:odi-vault-key", "", false, "/x");
+    const launch = await supportLaunch(at, "setup:odi-support-key", "", false, "/x");
     expect(launch.prompt).toBe("");
-    expect(launch.message).toContain("odi-support-api-key");
+    expect(launch.message).toContain("Settings → Extensions → ODI deploys");
   });
 });

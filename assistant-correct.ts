@@ -162,7 +162,7 @@ async function correctTool(
   return `The reader confirmed: the correction was sent to ${about.user_name} as a staff reply on support ticket #${stored.ticket_id} (${ticketUrl(auth.base, stored.ticket_id)}). They were emailed and see it in the support bubble; the original answer is unchanged.${edited}`;
 }
 
-/** The two tools; `creds` reads the key from the Vault at each call. */
+/** The two tools; `creds` reads the key at each call. */
 export function assistantTools(api: ConfirmCardApi, creds: () => Promise<Creds>): ExtensionTool[] {
   return [
     {

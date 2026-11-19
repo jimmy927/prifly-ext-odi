@@ -5,7 +5,7 @@
  * staff to review in ODI) or Send now (emailed to the reporter), whichever
  * tool was called. A prifly without that card keeps the old ways: suggest
  * posts the draft at once, send asks on the pick card. The calls are made
- * here, in the host, with the support API key from the Vault. Where the card
+ * here, in the host, with the support API key from the extension's secret settings. Where the card
  * lets the reader edit the text, the edited text is what is posted or sent.
  */
 
@@ -166,7 +166,7 @@ async function onCard(
   return `The reader sent it to the reporter (${await send(auth, draft)}): ${url}.${notes}${final}`;
 }
 
-/** The two tools; `creds` reads the key from the Vault at each call. */
+/** The two tools; `creds` reads the key at each call. */
 export function replyTools(api: MailCardApi, creds: () => Promise<Creds>): ExtensionTool[] {
   return [
     {

@@ -4,7 +4,7 @@
  *
  * Every call carries the reader's support API key (`Authorization: Token …`),
  * issued in Artemis Web → Settings → API keys for a staff account and kept in
- * prifly's Vault, which is what lets it see every ticket rather than only the
+ * this extension's secret settings, which is what lets it see every ticket rather than only the
  * ones it reported. Artemis Web accepts such a key only on the support-ticket
  * endpoints and the staff view of Ask Artemis chats (`assistant-api.ts`). Two of the calls are newer than some ODI deploys: the
  * compact queue (`?compact=true`) and the hand-off (`/handoff/`). Where prod
@@ -109,7 +109,7 @@ export function ticketUrl(base: string, id: number | string): string {
 export class KeyRefused extends Error {
   constructor() {
     super(
-      "Artemis Web refused the support API key (revoked or wrong). Replace it in the Vault with a fresh one from Artemis Web → Settings → API keys.",
+      "Artemis Web refused the support API key (revoked or wrong). Replace it in Settings → Extensions → ODI deploys with a fresh one from Artemis Web → Settings → API keys.",
     );
   }
 }

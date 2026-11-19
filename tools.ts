@@ -1,6 +1,7 @@
 /** The MCP tools this extension serves to sessions, as `activate` registers them. */
 
 import { assistantTools } from "./assistant-correct";
+import { OLD_RABBIT_ENTRY, ownSecret, RABBIT_FIELD } from "./own-secret";
 import type { ExtensionApi, ExtensionTool } from "./prifly-api";
 import { rabbitTool } from "./rabbit";
 import { releaseNoteTools } from "./release-note-card";
@@ -12,6 +13,6 @@ export function odiTools(api: ExtensionApi, creds: () => Promise<Creds>): Extens
     ...replyTools(api, creds),
     ...assistantTools(api, creds),
     ...releaseNoteTools(api),
-    rabbitTool(async (name) => (await api.vault?.read(name)) ?? null),
+    rabbitTool(() => ownSecret(api, RABBIT_FIELD, OLD_RABBIT_ENTRY)),
   ];
 }

@@ -4,7 +4,7 @@ import {
   MISSING_ENTRY,
   parseTailscaleIps,
   prodConsumers,
-  RABBIT_ENTRY,
+  RABBIT_KEY,
   RABBIT_URL,
   rabbitTool,
 } from "../rabbit";
@@ -38,13 +38,13 @@ function fakeFetch(status: number, answer: unknown = body): { seen: Seen[]; fetc
 const tailnet = async () => ({ addresses: ["100.64.1.2", "fd7a::1"], missing: false });
 
 describe("odi_prod_consumers", () => {
-  test("a missing vault entry says how the reader files it, and nothing is fetched", async () => {
+  test("a missing key says where the reader adds it, and nothing is fetched", async () => {
     const { seen, fetch } = fakeFetch(200);
     const text = await rabbitTool(async () => null, { fetch, tailnet }).call({}, ctx);
     expect(text).toBe(MISSING_ENTRY);
-    expect(text).toContain(RABBIT_ENTRY);
-    expect(text).toContain("api-token");
-    expect(text).toContain("level 1");
+    expect(text).toContain(RABBIT_KEY);
+    expect(text).toContain("Settings → Extensions → ODI deploys");
+    expect(text).not.toContain("Vault");
     expect(text).toContain("user:password");
     expect(text).toContain("CELERY_BROKER_URL");
     expect(seen).toEqual([]);
@@ -89,7 +89,7 @@ describe("odi_prod_consumers", () => {
   test("no consumer from this laptop says so", async () => {
     const { fetch } = fakeFetch(200);
     const text = await prodConsumers({
-      readVault: async () => "u:p",
+      readKey: async () => "u:p",
       fetch,
       tailnet: async () => ({ addresses: ["100.64.9.9"], missing: false }),
     });
@@ -100,7 +100,7 @@ describe("odi_prod_consumers", () => {
   test("tailscale missing: said in the answer, nothing flagged", async () => {
     const { fetch } = fakeFetch(200);
     const text = await prodConsumers({
-      readVault: async () => "u:p",
+      readKey: async () => "u:p",
       fetch,
       tailnet: async () => ({ addresses: [], missing: true }),
     });
@@ -110,7 +110,7 @@ describe("odi_prod_consumers", () => {
 
   test("a token without a colon is refused before any fetch", async () => {
     const { seen, fetch } = fakeFetch(200);
-    const text = await prodConsumers({ readVault: async () => "nocolon", fetch, tailnet });
+    const text = await prodConsumers({ readKey: async () => "nocolon", fetch, tailnet });
     expect(text).toContain("neither user:password");
     expect(text).toContain("CELERY_BROKER_URL");
     expect(seen).toEqual([]);
@@ -145,7 +145,7 @@ describe("odi_prod_consumers", () => {
       "amqp://:pw@host//",
     ]) {
       const { seen, fetch } = fakeFetch(200);
-      const text = await prodConsumers({ readVault: async () => token, fetch, tailnet });
+      const text = await prodConsumers({ readKey: async () => token, fetch, tailnet });
       expect(text).toContain("broker URL");
       expect(text).toContain("both a user and a password");
       expect(seen).toEqual([]);
