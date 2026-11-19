@@ -124,9 +124,21 @@ describe("skipCommits", () => {
   test("a WSL checkout goes through wsl.exe with the token in WSLENV", async () => {
     const spawn = fakeSpawn({ code: 0, output: skipped(SHA) });
     const where = { cwd: "/home/j/odi", machine: "wsl-Ubuntu" };
-    await skipCommits(spawn.spawn, TOKEN, where, [SHA], "r", "d", undefined, "win32");
+    const text = "needs `x` $(y) $HOME !z";
+    await skipCommits(spawn.spawn, TOKEN, where, [SHA], text, "d", text, "win32");
     const call = spawn.calls[0];
-    expect(call?.cmd.slice(0, 6)).toEqual(["wsl.exe", "-d", "Ubuntu", "--cd", "/home/j/odi", "--"]);
+    // No shell between wsl.exe and python, so the free text arrives as plain arguments.
+    expect(call?.cmd).toContain("--exec");
+    expect(call?.cmd).not.toContain("--");
+    expect(call?.cmd).toContain(`--reason=${text}`);
+    expect(call?.cmd.slice(0, 6)).toEqual([
+      "wsl.exe",
+      "-d",
+      "Ubuntu",
+      "--cd",
+      "/home/j/odi",
+      "--exec",
+    ]);
     expect(call?.env["WSLENV"]).toContain("ODI_RELEASE_NOTES_TOKEN");
     expect(call?.cmd.join(" ")).not.toContain(TOKEN);
   });

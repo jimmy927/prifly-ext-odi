@@ -149,7 +149,8 @@ async function runManage(
       };
     // wsl.exe carries the named variables into the distro without putting the token in an argument.
     env["WSLENV"] = [env["WSLENV"], ...added].filter(Boolean).join(":");
-    cmd = ["wsl.exe", "-d", distro, "--cd", at.cwd, "--", ...cmd];
+    // --exec runs the program without the distro's shell: free text in an argument (a reason, a subject) is never expanded.
+    cmd = ["wsl.exe", "-d", distro, "--cd", at.cwd, "--exec", ...cmd];
     // --cd moves into the distro; the host-side child needs a folder that exists on this host.
     cwd = homedir();
   }
@@ -347,7 +348,7 @@ export async function skipCommits(
         if (!line.startsWith(prefix)) return false;
         const printed = line.slice(prefix.length).trim().toLowerCase();
         return (
-          printed !== "" &&
+          printed.length >= 7 &&
           (printed.startsWith(sha.toLowerCase()) || sha.toLowerCase().startsWith(printed))
         );
       });

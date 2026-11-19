@@ -206,7 +206,14 @@ describe("checkCommit and postNote", () => {
     const text = await postNote(spawn.spawn, TOKEN, target, "win32");
     expect(text).toContain("Posted as a draft");
     const call = spawn.calls[0];
-    expect(call?.cmd.slice(0, 6)).toEqual(["wsl.exe", "-d", "Ubuntu", "--cd", "/home/j/odi", "--"]);
+    expect(call?.cmd.slice(0, 6)).toEqual([
+      "wsl.exe",
+      "-d",
+      "Ubuntu",
+      "--cd",
+      "/home/j/odi",
+      "--exec",
+    ]);
     expect(call?.cmd.slice(6, 7)).toEqual(["/home/j/odi/.venv/bin/python"]);
     expect(call?.cwd).not.toBe("/home/j/odi");
     expect(call?.cmd.join(" ")).not.toContain(TOKEN);
@@ -341,7 +348,7 @@ describe("checkNote parses --check", () => {
         "Ubuntu",
         "--cd",
         "/home/j/odi",
-        "--",
+        "--exec",
       ]);
       expect(call?.cmd.join(" ")).not.toContain(TOKEN);
       expect(call?.env["WSLENV"]).toContain("ODI_RELEASE_NOTES_TOKEN");

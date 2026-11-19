@@ -139,6 +139,7 @@ export function skipTool(api: NoteCardApi, spawn: PostSpawn): ExtensionTool {
     },
   };
 }
+
 /** The card's way to say the change needs no note; the host answers it with `{ alternative: "skip" }`. */
 export const DECLINE: ConfirmAlternative = {
   id: "skip",
