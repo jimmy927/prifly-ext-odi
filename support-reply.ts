@@ -51,7 +51,7 @@ function ticketOf(args: Record<string, unknown>): string {
   return ticket;
 }
 
-function picturesOf(args: Record<string, unknown>): PictureArg[] {
+export function picturesOf(args: Record<string, unknown>): PictureArg[] {
   const raw = args["pictures"] ?? [];
   if (!Array.isArray(raw)) throw new Error("pictures is a list of {path, caption}.");
   return raw.map((entry) => {
@@ -70,19 +70,24 @@ async function reply(
   if (body === undefined || body.trim() === "")
     throw new Error("text is the reply, and is required.");
   const picturePaths = picturesOf(args);
-  const problem = checkPictureLines(body, picturePaths.length);
+  const pictures = await readPictures(body, picturePaths);
+  return { ticket, text: body, pictures, picturePaths };
+}
+
+/** The pictures' bytes, after the text's `[picture N]` lines are checked against how many there are. */
+export async function readPictures(body: string, paths: PictureArg[]): Promise<ReplyPicture[]> {
+  const problem = checkPictureLines(body, paths.length);
   if (problem !== null) throw new Error(problem);
-  const pictures = await Promise.all(
-    picturePaths.map(async ({ path, caption }) => {
+  return await Promise.all(
+    paths.map(async ({ path, caption }) => {
       const file = Bun.file(path);
       if (!(await file.exists())) throw new Error(`No such picture: ${path}`);
       return { name: basename(path), caption, bytes: new Uint8Array(await file.arrayBuffer()) };
     }),
   );
-  return { ticket, text: body, pictures, picturePaths };
 }
 
-const PICTURES_SCHEMA = {
+export const PICTURES_SCHEMA = {
   type: "array",
   description:
     "Pictures in order: the Nth is placed by a line reading exactly [picture N] in the text; pictures no line names follow the text.",

@@ -26,17 +26,30 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function figure(picture: ReplyPicture, number: number): string {
+/** Where a picture's `<img>` loads from: by default the mail card's `cid:` image. */
+type PictureSource = (picture: ReplyPicture, number: number) => string;
+
+const cidSource: PictureSource = (_picture, number) => `cid:picture-${number}`;
+
+/** The picture inline as a `data:` URI, for a self-contained preview page. */
+export const dataSource: PictureSource = (picture) =>
+  `data:${mediaTypeOf(picture.name)};base64,${Buffer.from(picture.bytes).toString("base64")}`;
+
+function figure(picture: ReplyPicture, number: number, source: PictureSource): string {
   const caption =
     picture.caption === "" ? "" : `<figcaption>${escapeHtml(picture.caption)}</figcaption>`;
-  return `<figure style="margin:12px 0"><img src="cid:picture-${number}" alt="${escapeHtml(picture.name)}" style="max-width:100%">${caption}</figure>`;
+  return `<figure style="margin:12px 0"><img src="${source(picture, number)}" alt="${escapeHtml(picture.name)}" style="max-width:100%">${caption}</figure>`;
 }
 
 /**
  * The reply as HTML: its lines as written, each `[picture N]` line replaced by
  * that picture and its caption, and the pictures no line names after the text.
  */
-export function replyHtml(text: string, pictures: ReplyPicture[]): string {
+export function replyHtml(
+  text: string,
+  pictures: ReplyPicture[],
+  source: PictureSource = cidSource,
+): string {
   const placed = new Set<number>();
   const parts = text.split("\n").map((line) => {
     const found = PICTURE_LINE.exec(line.trimEnd());
@@ -44,10 +57,10 @@ export function replyHtml(text: string, pictures: ReplyPicture[]): string {
     const picture = pictures[number - 1];
     if (found === null || picture === undefined) return escapeHtml(line);
     placed.add(number);
-    return figure(picture, number);
+    return figure(picture, number, source);
   });
   const rest = pictures.flatMap((picture, index) =>
-    placed.has(index + 1) ? [] : [figure(picture, index + 1)],
+    placed.has(index + 1) ? [] : [figure(picture, index + 1, source)],
   );
   return `<div style="white-space:pre-wrap">${[...parts, ...rest].join("\n")}</div>`;
 }

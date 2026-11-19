@@ -3,7 +3,9 @@
  * reads an Ask Artemis chat, then proposes a corrected answer for one of its
  * answers. The reader sees the customer's question, the original answer, the
  * reason and the correction as the customer will get it on a confirm card,
- * may edit the correction there, and only on Confirm is it posted. ODI sends
+ * may edit the correction there, and only on Confirm is it posted. Pictures
+ * go with it as `odi_support_suggest`'s do: a `[picture N]` line places the
+ * Nth, the rest follow the text, and the card shows them in place. ODI sends
  * it to the customer as a staff reply on the chat's support ticket (a new one
  * when the chat has none); the original answer is never changed.
  */
@@ -21,7 +23,9 @@ import {
   replyBody,
 } from "./assistant-api";
 import type { ExtensionApi, ExtensionTool, ExtensionToolContext } from "./prifly-api";
-import { type Creds, ticketUrl } from "./support-api";
+import { type Creds, type ReplyPicture, ticketUrl } from "./support-api";
+import { checkPictureLines, PICTURES_SCHEMA, picturesOf, readPictures } from "./support-reply";
+import { dataSource, replyHtml } from "./support-reply-card";
 
 export type ConfirmCardApi = Pick<ExtensionApi, "features" | "confirm" | "confirmEdit">;
 
@@ -31,9 +35,15 @@ function chatOf(args: Record<string, unknown>): string {
   return id;
 }
 
-type Proposal = { chat: string; message: number; reason: Reason; text: string };
+type Proposal = {
+  chat: string;
+  message: number;
+  reason: Reason;
+  text: string;
+  pictures: ReplyPicture[];
+};
 
-function proposalOf(args: Record<string, unknown>): Proposal {
+async function proposalOf(args: Record<string, unknown>): Promise<Proposal> {
   const message = Number(args["message"]);
   if (!Number.isInteger(message) || message < 1)
     throw new Error("message is the id of the assistant answer to correct.");
@@ -43,7 +53,9 @@ function proposalOf(args: Record<string, unknown>): Proposal {
   const text = args["text"];
   if (typeof text !== "string" || text.trim() === "")
     throw new Error("text is the corrected answer, and is required.");
-  return { chat: chatOf(args), message, reason: reason as Reason, text };
+  const chat = chatOf(args);
+  const pictures = await readPictures(text, picturesOf(args));
+  return { chat, message, reason: reason as Reason, text, pictures };
 }
 
 /** The answer to correct, or why it cannot be: checked before the reader is asked. */
@@ -69,16 +81,26 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function block(label: string, text: string, style: string): string {
-  return `<p style="margin:16px 0 4px;font:600 12px sans-serif;color:#666">${label}</p><div style="white-space:pre-wrap;padding:10px 12px;border-radius:8px;${style}">${escapeHtml(text)}</div>`;
+function block(label: string, html: string, style: string): string {
+  return `<p style="margin:16px 0 4px;font:600 12px sans-serif;color:#666">${label}</p><div style="white-space:pre-wrap;padding:10px 12px;border-radius:8px;${style}">${html}</div>`;
 }
 
-/** The correction beside what it corrects, as staff compare them. */
-export function correctionHtml(question: string, original: AssistantMessage, text: string): string {
+/** The correction beside what it corrects, as staff compare them; its pictures inline where they go. */
+export function correctionHtml(
+  question: string,
+  original: AssistantMessage,
+  text: string,
+  pictures: ReplyPicture[] = [],
+): string {
+  const reply = replyHtml(replyBody(original, text), pictures, dataSource);
   return `<div style="font:14px/1.5 sans-serif;color:#222">${[
-    block("The customer asked", question, "background:#f1f3f5"),
-    block("Artemis answered (stays as it is)", original.text, "background:#fdf2f2;color:#666"),
-    block("The customer gets this staff reply", replyBody(original, text), "background:#eef6ee"),
+    block("The customer asked", escapeHtml(question), "background:#f1f3f5"),
+    block(
+      "Artemis answered (stays as it is)",
+      escapeHtml(original.text),
+      "background:#fdf2f2;color:#666",
+    ),
+    block("The customer gets this staff reply", reply, "background:#eef6ee"),
   ].join("")}</div>`;
 }
 
@@ -107,6 +129,7 @@ function spec(card: Card): {
       `Chat ${about.id}, answer message ${answer.id}`,
       `Reason: ${REASON_NAMES[proposal.reason]} (${proposal.reason})`,
       ticket,
+      `Pictures: ${proposal.pictures.map((p) => `${p.name} (${p.caption})`).join(", ") || "none"}`,
       "",
       "The customer asked:",
       question,
@@ -114,7 +137,12 @@ function spec(card: Card): {
       "Artemis answered:",
       answer.text,
     ].join("\n"),
-    previews: [{ label: "As sent", html: correctionHtml(question, answer, proposal.text) }],
+    previews: [
+      {
+        label: "As sent",
+        html: correctionHtml(question, answer, proposal.text, proposal.pictures),
+      },
+    ],
   };
 }
 
@@ -132,8 +160,15 @@ async function ask(
     return (await api.confirm(shown)) ? shown.content : null;
   const picked = await ctx.pick({
     title: `Send ${card.about.user_name} this corrected answer as a staff reply? They are emailed at once.`,
-    columns: ["Reason", "Original answer", "Corrected answer"],
-    rows: [[REASON_NAMES[card.proposal.reason], card.answer.text, card.proposal.text]],
+    columns: ["Reason", "Original answer", "Corrected answer", "Pictures"],
+    rows: [
+      [
+        REASON_NAMES[card.proposal.reason],
+        card.answer.text,
+        card.proposal.text,
+        card.proposal.pictures.map((p) => p.name).join(", ") || "none",
+      ],
+    ],
     action: "Send correction",
   });
   return picked === null ? null : shown.content;
@@ -145,7 +180,7 @@ async function correctTool(
   args: Record<string, unknown>,
   ctx: ExtensionToolContext,
 ): Promise<string> {
-  const proposal = proposalOf(args);
+  const proposal = await proposalOf(args);
   const auth = await creds();
   const about = await chat(auth, proposal.chat);
   const answer = answerToCorrect(about, proposal.message);
@@ -153,8 +188,13 @@ async function correctTool(
   if (confirmed === null) return "Not done: you cancelled. Nothing was sent.";
   if (confirmed.trim() === "")
     throw new Error("Not done: the reader emptied the corrected answer. Nothing was sent.");
-  const { message, reason } = proposal;
-  const stored = await correct(auth, proposal.chat, { message, reason, text: confirmed });
+  const problem = checkPictureLines(confirmed, proposal.pictures.length);
+  if (problem !== null)
+    throw new Error(
+      `Not done, the reader's edited text is not usable: ${problem} Nothing was sent.`,
+    );
+  const { message, reason, pictures } = proposal;
+  const stored = await correct(auth, proposal.chat, { message, reason, text: confirmed }, pictures);
   const edited =
     confirmed === proposal.text
       ? ""
@@ -182,7 +222,7 @@ export function assistantTools(api: ConfirmCardApi, creds: () => Promise<Creds>)
     {
       name: "odi_assistant_correct",
       description:
-        "Correct a bad Ask Artemis answer for the customer. The correction is an additional staff reply, never an edit of the answer: ODI sends it on the chat's support ticket (opening one if the chat has none), so the customer is emailed. The reader sees the question, the original answer, the reason and the correction on a card, may edit the correction, and it is sent only on Confirm. One correction per answer. Read the chat with odi_assistant_chat first.",
+        "Correct a bad Ask Artemis answer for the customer. The correction is an additional staff reply, never an edit of the answer: ODI sends it on the chat's support ticket (opening one if the chat has none), so the customer is emailed. The reader sees the question, the original answer, the reason and the correction on a card, may edit the correction, and it is sent only on Confirm. Screenshots go in `pictures`: a line reading exactly [picture N] in the text places the Nth (1-based), pictures no line names follow the text, and the card shows them in place. One correction per answer. Read the chat with odi_assistant_chat first.",
       inputSchema: {
         type: "object",
         properties: {
@@ -191,8 +231,10 @@ export function assistantTools(api: ConfirmCardApi, creds: () => Promise<Creds>)
           reason: { type: "string", enum: [...REASONS] },
           text: {
             type: "string",
-            description: "The corrected answer, plain text, in the customer's language.",
+            description:
+              "The corrected answer, plain text, in the customer's language. A line reading exactly [picture N] places the Nth picture there (1-based).",
           },
+          pictures: PICTURES_SCHEMA,
         },
         required: ["chat", "message", "reason", "text"],
       },

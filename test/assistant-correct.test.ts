@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssistantChat } from "../assistant-api";
 import { assistantTools, type ConfirmCardApi } from "../assistant-correct";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
@@ -8,7 +11,13 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-type Call = { url: string; method: string | undefined; body: unknown; auth: string | null };
+type Call = {
+  url: string;
+  method: string | undefined;
+  body: unknown;
+  auth: string | null;
+  contentType: string | null;
+};
 
 const creds = { base: "https://odi.example", token: "secret" };
 
@@ -56,6 +65,7 @@ function fakeOdi(correctStatus = 201): Call[] {
       method: init?.method,
       body: init?.body,
       auth: headers.get("Authorization"),
+      contentType: headers.get("Content-Type"),
     });
     if (init?.method === "POST") {
       return correctStatus === 201
@@ -194,7 +204,101 @@ describe("odi_assistant_correct", () => {
       "Artemis Web refused the correction",
     );
   });
+});
 
+describe("odi_assistant_correct with pictures", () => {
+  test("without pictures the body stays JSON", async () => {
+    const calls = fakeOdi();
+    const { api } = cardApi((content) => content);
+    await tool(api, "odi_assistant_correct").call({ ...args, pictures: [] }, ctx(null));
+    const post = calls.find((call) => call.method === "POST");
+    expect(typeof post?.body).toBe("string");
+    expect(post?.contentType).toBe("application/json");
+  });
+
+  test("with pictures: the card shows them in place, Confirm sends them as multipart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "correct-pictures-"));
+    const first = join(dir, "export-menu.png");
+    const second = join(dir, "export-dialog.jpg");
+    writeFileSync(first, new Uint8Array([137, 80, 78, 71]));
+    writeFileSync(second, new Uint8Array([255, 216, 255]));
+    const calls = fakeOdi();
+    const { api, specs } = cardApi((content) => content);
+    const text = "Välj Exportera i menyn:\n[picture 1]\nSedan Spara.";
+    const result = await tool(api, "odi_assistant_correct").call(
+      {
+        ...args,
+        text,
+        pictures: [{ path: first, caption: "Menyn" }, { path: second }],
+      },
+      ctx(null),
+    );
+    const html = specs[0]?.previews?.[0]?.html ?? "";
+    const menu = html.indexOf('src="data:image/png;base64,iVBORw=="');
+    expect(menu).toBeGreaterThan(html.indexOf("Välj Exportera i menyn:"));
+    expect(menu).toBeLessThan(html.indexOf("Sedan Spara."));
+    expect(html).toContain("<figcaption>Menyn</figcaption>");
+    expect(html.indexOf('src="data:image/jpeg;base64,/9j/"')).toBeGreaterThan(
+      html.indexOf("Sedan Spara."),
+    );
+    expect(specs[0]?.details).toContain("Pictures: export-menu.png (Menyn), export-dialog.jpg ()");
+
+    const post = calls.find((call) => call.method === "POST");
+    expect(post?.url).toBe("https://odi.example/api/v2/assistant-conversations-staff/812/correct/");
+    expect(post?.contentType).toBeNull();
+    const form = post?.body as FormData;
+    expect([...form.keys()]).toEqual([
+      "message",
+      "reason",
+      "text",
+      "file",
+      "caption",
+      "name",
+      "file",
+      "caption",
+      "name",
+    ]);
+    expect(form.get("message")).toBe("2");
+    expect(form.get("reason")).toBe("wrong_facts");
+    expect(form.get("text")).toBe(text);
+    expect(form.getAll("caption")).toEqual(["Menyn", ""]);
+    expect(form.getAll("name")).toEqual(["export-menu.png", "export-dialog.jpg"]);
+    const files = form.getAll("file") as File[];
+    expect(files.map((file) => [file.name, file.type])).toEqual([
+      ["export-menu.png", "image/png"],
+      ["export-dialog.jpg", "image/jpeg"],
+    ]);
+    expect([...new Uint8Array(await (files[1] as File).arrayBuffer())]).toEqual([255, 216, 255]);
+    expect(result).toContain("support ticket #77");
+  });
+
+  test("a [picture N] beyond the pictures passed is refused before the card", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "correct-pictures-"));
+    const only = join(dir, "one.png");
+    writeFileSync(only, new Uint8Array([1]));
+    const calls = fakeOdi();
+    const { api, specs } = cardApi((content) => content);
+    await expect(
+      tool(api, "odi_assistant_correct").call(
+        { ...args, text: "Se här:\n[picture 2]", pictures: [{ path: only }] },
+        ctx(null),
+      ),
+    ).rejects.toThrow('Line 2 is "[picture 2]" but 1 picture was passed (1-based).');
+    expect(specs).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("an edit that names a picture not passed sends nothing", async () => {
+    const calls = fakeOdi();
+    const { api } = cardApi(() => "Se här:\n[picture 1]");
+    await expect(tool(api, "odi_assistant_correct").call(args, ctx(null))).rejects.toThrow(
+      "the reader's edited text is not usable",
+    );
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+  });
+});
+
+describe("odi_assistant_correct on an older prifly", () => {
   test("a prifly without the confirm card asks on the pick card", async () => {
     const calls = fakeOdi();
     const declined = await tool({}, "odi_assistant_correct").call(args, ctx(null));

@@ -7,7 +7,7 @@
  * The same support API key as the ticket calls (`support-api.ts`).
  */
 
-import { type Creds, call } from "./support-api";
+import { type Creds, call, mediaTypeOf, type ReplyPicture } from "./support-api";
 
 /** Who corrected an answer, when, and on which ticket the customer got it. */
 export type AssistantCorrection = {
@@ -57,16 +57,42 @@ export async function chat(creds: Creds, id: string): Promise<AssistantChat> {
   return (await response.json()) as AssistantChat;
 }
 
-/** The correction as stored; ODI's 400 (not an answer of this chat, already corrected, empty) is the error. */
+export type Correction = { message: number; reason: Reason; text: string };
+
+/**
+ * The request body: JSON without pictures, multipart with them — `message`,
+ * `reason`, `text`, then per picture in order a `file`, its `caption` (empty
+ * when it has none) and its `name`.
+ */
+export function correctionBody(correction: Correction, pictures: ReplyPicture[]): RequestInit {
+  if (pictures.length === 0)
+    return { headers: { "Content-Type": "application/json" }, body: JSON.stringify(correction) };
+  const form = new FormData();
+  form.append("message", String(correction.message));
+  form.append("reason", correction.reason);
+  form.append("text", correction.text);
+  for (const picture of pictures) {
+    const blob = new Blob([picture.bytes], { type: mediaTypeOf(picture.name) });
+    form.append("file", blob, picture.name);
+    form.append("caption", picture.caption);
+    form.append("name", picture.name);
+  }
+  return { body: form };
+}
+
+/**
+ * The correction as stored; ODI's 400 (not an answer of this chat, already
+ * corrected, empty, a file that is not an image; nothing stored) is the error.
+ */
 export async function correct(
   creds: Creds,
   id: string,
-  correction: { message: number; reason: Reason; text: string },
+  correction: Correction,
+  pictures: ReplyPicture[] = [],
 ): Promise<AssistantCorrection> {
   const response = await call(creds, `${chatPath(id)}correct/`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(correction),
+    ...correctionBody(correction, pictures),
   });
   if (response.status === 400) {
     const detail = (await response.text().catch(() => "")).trim();
