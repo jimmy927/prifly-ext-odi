@@ -16,6 +16,8 @@ export const NOT_THERE = { code: 0, output: "not replaceable x\n" };
 export function fakeSpawn(
   answer: { code: number; output: string } = { code: 0, output: "Created draft 7\n" },
   check: { code: number; output: string } = NOT_THERE,
+  /** Python paths that do not exist: the `test -x` probe for them fails. */
+  missing: string[] = [],
 ): { spawn: PostSpawn; calls: SpawnCall[]; checks: SpawnCall[] } {
   const calls: SpawnCall[] = [];
   const checks: SpawnCall[] = [];
@@ -23,6 +25,9 @@ export function fakeSpawn(
     calls,
     checks,
     spawn: async (cmd, { cwd, env }) => {
+      const at = cmd.indexOf("test");
+      if (at >= 0 && cmd[at + 1] === "-x")
+        return { code: missing.includes(cmd[at + 2] ?? "") ? 1 : 0, output: "" };
       const checking = cmd.includes("--check");
       (checking ? checks : calls).push({ cmd, cwd, env });
       return checking ? check : answer;

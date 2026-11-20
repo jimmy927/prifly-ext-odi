@@ -7,8 +7,10 @@
  * session never sees it and never runs the command.
  */
 
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { commonDir } from "./git";
 import type { ExtensionApi } from "./prifly-api";
 
 export const TOKEN_SETTING = "releaseNotesToken";
@@ -108,6 +110,61 @@ type Ran =
   /** `why` finishes "Not ...: " sentences, already scrubbed. */
   | { started: false; why: string };
 
+const pythonIn = (folder: string, posix: boolean): string =>
+  posix
+    ? `${folder.replace(/\/+$/, "")}/.venv/bin/python`
+    : join(folder, ".venv", "Scripts", "python.exe");
+
+/** The repository's main checkout when `cwd` is a linked worktree: the git common dir's parent. */
+async function mainCheckout(cwd: string, machine: string | null): Promise<string | null> {
+  const common = await commonDir(cwd, machine).catch(() => null);
+  const match = common === null ? null : /^(.+?)[\\/]+\.git[\\/]*$/.exec(common);
+  return match?.[1] ?? null;
+}
+
+/** Whether `python` runs on the machine holding it: a probe through `spawn` for posix paths. */
+async function hasPython(
+  spawn: PostSpawn,
+  python: string,
+  at: { machine: string | null },
+  platform: string,
+): Promise<boolean> {
+  if (at.machine === null && platform === "win32") return existsSync(python);
+  let cmd = ["test", "-x", python];
+  if (at.machine !== null) {
+    const distro = distroOf(at.machine);
+    if (distro === null || platform !== "win32") return true; // runManage refuses this machine itself
+    cmd = ["wsl.exe", "-d", distro, "--exec", ...cmd];
+  }
+  try {
+    return (await spawn(cmd, { cwd: at.machine === null ? "." : homedir(), env: {} })).code === 0;
+  } catch {
+    return true; // the probe could not run: let the real command report why
+  }
+}
+
+/**
+ * The checkout's own venv python, else the main checkout's (a worktree often
+ * has none), else a refusal. Never a bare `python`: that is the system one without Django.
+ */
+async function findPython(
+  spawn: PostSpawn,
+  at: { cwd: string; machine: string | null },
+  platform: string,
+): Promise<string | { why: string }> {
+  const posix = at.machine !== null || platform !== "win32";
+  const own = pythonIn(at.cwd, posix);
+  if (await hasPython(spawn, own, at, platform)) return own;
+  const main = await mainCheckout(at.cwd, at.machine);
+  if (main !== null && main !== at.cwd.replace(/[\\/]+$/, "")) {
+    const other = pythonIn(main, posix);
+    if (await hasPython(spawn, other, at, platform)) return other;
+  }
+  return {
+    why: `no Python environment in ${at.cwd}${main === null ? "" : ` or ${main}`}.`,
+  };
+}
+
 /**
  * Run `manage.py <args>` in the checkout and return what it printed. The
  * token is in the child's environment only (for a WSL checkout, passed
@@ -122,11 +179,9 @@ async function runManage(
   args: string[],
   platform: string,
 ): Promise<Ran> {
-  // Each ODI checkout has its own venv; a bare `python` is the system one without Django.
-  const python =
-    at.machine !== null || platform !== "win32"
-      ? `${at.cwd.replace(/\/+$/, "")}/.venv/bin/python`
-      : join(at.cwd, ".venv", "Scripts", "python.exe");
+  const found = await findPython(spawn, at, platform);
+  if (typeof found !== "string") return { started: false, why: found.why };
+  const python = found;
   const shown = `${python} ${args.join(" ")}`;
   const env: Record<string, string | undefined> = { ...process.env, [TOKEN_ENV]: token };
   // The commands only POST to prod over HTTP, but Django settings refuse to import without
