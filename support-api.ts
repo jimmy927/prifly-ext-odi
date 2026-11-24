@@ -281,6 +281,53 @@ export async function suggest(creds: Creds, id: string, draft: Suggestion): Prom
   });
 }
 
+/** The email ODI would send for a reply, built by the code that sends it; nothing is stored or sent. */
+export type EmailPreview = { subject: string; html: string };
+
+/**
+ * A preview route's form: `fields` first, then per picture in order a `file`,
+ * its `caption` and its `name`, as ODI's preview routes read them.
+ */
+export function previewForm(fields: Record<string, string>, pictures: ReplyPicture[]): FormData {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
+  for (const picture of pictures) {
+    form.append("file", pictureBlob(picture), picture.name);
+    form.append("caption", picture.caption);
+    form.append("name", picture.name);
+  }
+  return form;
+}
+
+/** A preview route's answer, or an error naming what ODI said. */
+export async function readPreview(response: Response, route: string): Promise<EmailPreview> {
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).trim().slice(0, 300);
+    throw new Error(
+      `ODI answered ${response.status} to ${route}${detail === "" ? "" : `: ${detail}`}`,
+    );
+  }
+  const body = (await response.json()) as Partial<EmailPreview>;
+  if (typeof body.html !== "string" || body.html === "")
+    throw new Error(`ODI's ${route} answered without html`);
+  return { subject: String(body.subject ?? ""), html: body.html };
+}
+
+/** The email a reply on the ticket would send, as ODI renders it. */
+export async function previewReply(
+  creds: Creds,
+  id: string,
+  body: string,
+  pictures: ReplyPicture[],
+): Promise<EmailPreview> {
+  const route = `/api/v2/support-tickets/${encodeURIComponent(id)}/reply-preview/`;
+  const response = await call(creds, route, {
+    method: "POST",
+    body: previewForm({ body }, pictures),
+  });
+  return await readPreview(response, route);
+}
+
 /** A reply sent to the reporter at once, then its pictures one after the other: the order numbers them. */
 export async function sendReply(
   creds: Creds,

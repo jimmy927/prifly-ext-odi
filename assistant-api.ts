@@ -7,7 +7,15 @@
  * The same support API key as the ticket calls (`support-api.ts`).
  */
 
-import { type Creds, call, mediaTypeOf, type ReplyPicture } from "./support-api";
+import {
+  type Creds,
+  call,
+  type EmailPreview,
+  mediaTypeOf,
+  previewForm,
+  type ReplyPicture,
+  readPreview,
+} from "./support-api";
 
 /** Who corrected an answer, when, and on which ticket the customer got it. */
 export type AssistantCorrection = {
@@ -100,6 +108,22 @@ export async function correct(
   }
   if (!response.ok) throw new Error(`ODI answered ${response.status} to the correction`);
   return (await response.json()) as AssistantCorrection;
+}
+
+/** The email the correction would send the customer, as ODI renders it; nothing is stored or sent. */
+export async function previewCorrection(
+  creds: Creds,
+  id: string,
+  message: number,
+  text: string,
+  pictures: ReplyPicture[],
+): Promise<EmailPreview> {
+  const route = `${chatPath(id)}correction-preview/`;
+  const response = await call(creds, route, {
+    method: "POST",
+    body: previewForm({ message: String(message), text }, pictures),
+  });
+  return await readPreview(response, route);
 }
 
 /** The customer's question an answer replies to: the nearest user message before it. */

@@ -11,6 +11,7 @@
 
 import { basename, resolve } from "node:path";
 import type { ExtensionTool } from "./prifly-api";
+import { checkNoHtml, REPLY_FORMAT } from "./reply-format";
 import {
   type Creds,
   MODELS,
@@ -69,6 +70,8 @@ async function reply(
   const body = text(args, "text");
   if (body === undefined || body.trim() === "")
     throw new Error("text is the reply, and is required.");
+  const html = checkNoHtml(body);
+  if (html !== null) throw new Error(html);
   const picturePaths = picturesOf(args);
   const pictures = await readPictures(body, picturePaths);
   return { ticket, text: body, pictures, picturePaths };
@@ -103,8 +106,7 @@ export const PICTURES_SCHEMA = {
 
 const TEXT_SCHEMA = {
   type: "string",
-  description:
-    "The reply to the customer, plain text. A line reading exactly [picture N] places the Nth picture there (1-based).",
+  description: `The reply to the customer. ${REPLY_FORMAT}`,
 };
 
 type Draft = Awaited<ReturnType<typeof reply>>;
@@ -150,7 +152,7 @@ async function onCard(
     const problem =
       choice.text.trim() === ""
         ? "The text is empty."
-        : checkPictureLines(choice.text, draft.pictures.length);
+        : (checkNoHtml(choice.text) ?? checkPictureLines(choice.text, draft.pictures.length));
     if (problem !== null)
       throw new Error(
         `Not done, the reader's edited text is not usable: ${problem} Nothing was posted or sent.`,

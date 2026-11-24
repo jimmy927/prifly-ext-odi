@@ -60,6 +60,8 @@ function fakeOdi(correctStatus = 201): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
+    // ODI's preview is down here, so the card draws its fallback; reply-preview.test.ts covers the preview.
+    if (String(url).includes("-preview/")) return new Response("down", { status: 503 });
     calls.push({
       url: String(url),
       method: init?.method,

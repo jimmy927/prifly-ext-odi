@@ -17,6 +17,8 @@ function fakeFetch(answer: (call: Call) => Response): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const call = { url: String(url), method: init?.method, body: init?.body };
+    // The preview calls are covered in reply-preview.test.ts; here they only get an answer.
+    if (call.url.includes("-preview/")) return Response.json({ subject: "S", html: "<p>ok</p>" });
     calls.push(call);
     return answer(call);
   }) as typeof fetch;
@@ -209,22 +211,6 @@ describe("the mail card", () => {
       return new Response("{}", { status: 201 });
     });
   }
-
-  test("shows the reply as the reporter gets it, pictures by cid", async () => {
-    const { api, specs } = card(null);
-    odi();
-    const [suggestion] = replyTools(api, async () => creds);
-    await suggestion?.call(
-      { ticket: "71", text: "Hej <b>\n[picture 2]", pictures: await pictures(2) },
-      ctx(null),
-    );
-    const mail = specs[0]?.mail;
-    expect(mail?.to).toBe("Maryam");
-    expect(mail?.subject).toBe("Re: Jobylon import (#71)");
-    expect(mail?.images?.map((image) => image.id)).toEqual(["picture-1", "picture-2"]);
-    expect(mail?.images?.[0]?.mimeType).toBe("image/png");
-    expect(mail?.html).toContain("Hej &lt;b&gt;");
-  });
 
   test("Save as draft posts the suggestion and nothing reaches the reporter", async () => {
     const calls = odi();

@@ -1,14 +1,26 @@
 /**
  * The reply on prifly's mail card: drawn as the reporter will get it, with its
  * pictures in place, and the reader picks Save as draft (posted for staff to
- * review in ODI) or Send now (emailed to the reporter). Where the card lets
- * the reader edit the text, `askReply` gives back the text as they left it.
+ * review in ODI) or Send now (emailed to the reporter). The drawing is the
+ * email ODI's preview route renders for that text; only where that call fails
+ * is it our own escaped drawing, and the card says so. Where the card lets the
+ * reader edit the text, `askReply` gives back the text as they left it; the
+ * drawing is not redrawn meanwhile, since prifly resolves an edit only on the
+ * final choice.
  * Where the window has no such card, `askReply` answers "unavailable" and the
  * tools keep their old ways.
  */
 
 import type { ExtensionApi } from "./prifly-api";
-import { type Creds, mediaTypeOf, type ReplyPicture, ticket, ticketUrl } from "./support-api";
+import {
+  type Creds,
+  type EmailPreview,
+  mediaTypeOf,
+  previewReply,
+  type ReplyPicture,
+  ticket,
+  ticketUrl,
+} from "./support-api";
 
 const PICTURE_LINE = /^\[picture (\d+)\]$/;
 
@@ -65,6 +77,49 @@ export function replyHtml(
   return `<div style="white-space:pre-wrap">${[...parts, ...rest].join("\n")}</div>`;
 }
 
+/** ODI's `cid:` of the Nth picture in its preview html (`picture_content_id`). */
+const ODI_CID = /cid:support-picture-(\d+)@odi/g;
+
+/** ODI's preview html with each picture's `cid:` replaced by where `source` loads it from. */
+export function withPictures(
+  html: string,
+  pictures: ReplyPicture[],
+  source: PictureSource,
+): string {
+  return html.replace(ODI_CID, (whole, digits: string) => {
+    const picture = pictures[Number(digits) - 1];
+    return picture === undefined ? whole : source(picture, Number(digits));
+  });
+}
+
+/** What the card shows: ODI's own email, or, when its preview failed, our drawing and why. */
+export type Shown = { subject: string | null; html: string; notice: string | null };
+
+/** The notice a fallback card carries, with ODI's error. */
+export function fallbackNotice(error: unknown): string {
+  const why = error instanceof Error ? error.message : String(error);
+  return `Fallback drawing: ODI's preview failed (${why}), so this is not exactly the email the customer gets; Markdown such as tables is not rendered here.`;
+}
+
+/** The preview of the reply, or the escaped drawing with the error where ODI could not be asked. */
+export async function shownReply(auth: Creds, reply: Reply): Promise<Shown> {
+  let email: EmailPreview;
+  try {
+    email = await previewReply(auth, reply.ticket, reply.text, reply.pictures);
+  } catch (error) {
+    return {
+      subject: null,
+      html: replyHtml(reply.text, reply.pictures),
+      notice: fallbackNotice(error),
+    };
+  }
+  return {
+    subject: email.subject,
+    html: withPictures(email.html, reply.pictures, (_picture, number) => `cid:picture-${number}`),
+    notice: null,
+  };
+}
+
 function details(auth: Creds, reply: Reply, editable: boolean): string {
   const lines = [
     `Ticket: ${ticketUrl(auth.base, reply.ticket)}`,
@@ -93,17 +148,20 @@ export async function askReply(
   if (!edit && (api.chooseMail === undefined || !features.includes("choose-mail")))
     return "unavailable";
   const about = await ticket(auth, reply.ticket);
+  const shown = await shownReply(auth, reply);
+  const lead = `Reply to ${about.reporter_name} on "${about.title}": save it as a draft for staff to review in ODI, or send it now.`;
+  const notice = shown.notice === null ? [] : ["", shown.notice];
   const spec = {
     title: `Reply on ODI support ticket #${reply.ticket}`,
-    summary: `Reply to ${about.reporter_name} on "${about.title}": save it as a draft for staff to review in ODI, or send it now.`,
+    summary: [lead, ...notice].join("\n"),
     content: reply.text,
-    details: details(auth, reply, edit),
+    details: [details(auth, reply, edit), ...notice].join("\n"),
     mail: {
       from: "Artemis support",
       to: about.reporter_name,
-      subject: `Re: ${about.title} (#${reply.ticket})`,
+      subject: shown.subject ?? `Re: ${about.title} (#${reply.ticket})`,
       text: reply.text,
-      html: replyHtml(reply.text, reply.pictures),
+      html: shown.html,
       images: reply.pictures.map((picture, index) => ({
         id: `picture-${index + 1}`,
         mimeType: mediaTypeOf(picture.name),

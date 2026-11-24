@@ -16,6 +16,7 @@ import {
   chat,
   chatMarkdown,
   correct,
+  previewCorrection,
   questionOf,
   REASON_NAMES,
   REASONS,
@@ -23,9 +24,10 @@ import {
   replyBody,
 } from "./assistant-api";
 import type { ExtensionApi, ExtensionTool, ExtensionToolContext } from "./prifly-api";
+import { checkNoHtml, REPLY_FORMAT } from "./reply-format";
 import { type Creds, type ReplyPicture, ticketUrl } from "./support-api";
 import { checkPictureLines, PICTURES_SCHEMA, picturesOf, readPictures } from "./support-reply";
-import { dataSource, replyHtml } from "./support-reply-card";
+import { dataSource, fallbackNotice, replyHtml, withPictures } from "./support-reply-card";
 
 export type ConfirmCardApi = Pick<ExtensionApi, "features" | "confirm" | "confirmEdit">;
 
@@ -53,6 +55,8 @@ async function proposalOf(args: Record<string, unknown>): Promise<Proposal> {
   const text = args["text"];
   if (typeof text !== "string" || text.trim() === "")
     throw new Error("text is the corrected answer, and is required.");
+  const html = checkNoHtml(text);
+  if (html !== null) throw new Error(html);
   const chat = chatOf(args);
   const pictures = await readPictures(text, picturesOf(args));
   return { chat, message, reason: reason as Reason, text, pictures };
@@ -104,7 +108,46 @@ export function correctionHtml(
   ].join("")}</div>`;
 }
 
-type Card = { about: AssistantChat; answer: AssistantMessage; proposal: Proposal; auth: Creds };
+type Card = {
+  about: AssistantChat;
+  answer: AssistantMessage;
+  proposal: Proposal;
+  auth: Creds;
+  /** What the card draws as sent: ODI's own email, or our drawing and why. */
+  shown: { html: string; notice: string | null };
+};
+
+/**
+ * The email ODI's preview route renders for the correction, with its pictures
+ * inline; where that call fails, our own escaped drawing and the error.
+ */
+async function shownCorrection(
+  auth: Creds,
+  about: AssistantChat,
+  answer: AssistantMessage,
+  proposal: Proposal,
+): Promise<Card["shown"]> {
+  try {
+    const email = await previewCorrection(
+      auth,
+      proposal.chat,
+      proposal.message,
+      proposal.text,
+      proposal.pictures,
+    );
+    return { html: withPictures(email.html, proposal.pictures, dataSource), notice: null };
+  } catch (error) {
+    return {
+      html: correctionHtml(
+        questionOf(about.messages, answer),
+        answer,
+        proposal.text,
+        proposal.pictures,
+      ),
+      notice: fallbackNotice(error),
+    };
+  }
+}
 
 function spec(card: Card): {
   title: string;
@@ -114,7 +157,8 @@ function spec(card: Card): {
   contentLabel: string;
   previews: { label: string; html: string }[];
 } {
-  const { about, answer, proposal, auth } = card;
+  const { about, answer, proposal, auth, shown } = card;
+  const summary = `Send ${about.user_name} a corrected answer as a staff reply: they are emailed and see it in the support bubble. The original answer stays as it is.`;
   const question = questionOf(about.messages, answer);
   const ticket =
     about.ticket_id === null
@@ -122,10 +166,11 @@ function spec(card: Card): {
       : `Support ticket: ${ticketUrl(auth.base, about.ticket_id)}`;
   return {
     title: `Correct an Ask Artemis answer for ${about.user_name}`,
-    summary: `Send ${about.user_name} a corrected answer as a staff reply: they are emailed and see it in the support bubble. The original answer stays as it is.`,
+    summary: shown.notice === null ? summary : `${summary}\n\n${shown.notice}`,
     content: proposal.text,
     contentLabel: "Corrected answer",
     details: [
+      ...(shown.notice === null ? [] : [shown.notice, ""]),
       `Chat ${about.id}, answer message ${answer.id}`,
       `Reason: ${REASON_NAMES[proposal.reason]} (${proposal.reason})`,
       ticket,
@@ -137,12 +182,7 @@ function spec(card: Card): {
       "Artemis answered:",
       answer.text,
     ].join("\n"),
-    previews: [
-      {
-        label: "As sent",
-        html: correctionHtml(question, answer, proposal.text, proposal.pictures),
-      },
-    ],
+    previews: [{ label: "As sent", html: shown.html }],
   };
 }
 
@@ -187,11 +227,12 @@ async function correctTool(
   const auth = await creds();
   const about = await chat(auth, proposal.chat);
   const answer = answerToCorrect(about, proposal.message);
-  const confirmed = await ask(api, ctx, { about, answer, proposal, auth });
+  const shown = await shownCorrection(auth, about, answer, proposal);
+  const confirmed = await ask(api, ctx, { about, answer, proposal, auth, shown });
   if (confirmed === null) return "Not done: you cancelled. Nothing was sent.";
   if (confirmed.trim() === "")
     throw new Error("Not done: the reader emptied the corrected answer. Nothing was sent.");
-  const problem = checkPictureLines(confirmed, proposal.pictures.length);
+  const problem = checkNoHtml(confirmed) ?? checkPictureLines(confirmed, proposal.pictures.length);
   if (problem !== null)
     throw new Error(
       `Not done, the reader's edited text is not usable: ${problem} Nothing was sent.`,
@@ -234,8 +275,7 @@ export function assistantTools(api: ConfirmCardApi, creds: () => Promise<Creds>)
           reason: { type: "string", enum: [...REASONS] },
           text: {
             type: "string",
-            description:
-              "The corrected answer, plain text, in the customer's language. A line reading exactly [picture N] places the Nth picture there (1-based).",
+            description: `The corrected answer, in the customer's language. ${REPLY_FORMAT}`,
           },
           pictures: PICTURES_SCHEMA,
         },
