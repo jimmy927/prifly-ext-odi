@@ -15,9 +15,10 @@ describe("which python runs it", () => {
     commit: null,
   });
   const commonIs = (dir: string | null) =>
-    setRunner(async () =>
-      dir === null ? { code: 128, out: "", err: "no" } : { code: 0, out: dir, err: "" },
-    );
+    setRunner(async (cwd, args) => {
+      if (args.includes("--show-toplevel")) return { code: 0, out: cwd, err: "" };
+      return dir === null ? { code: 128, out: "", err: "no" } : { code: 0, out: dir, err: "" };
+    });
 
   test("the checkout's own venv wins", async () => {
     commonIs(`${MAIN}/.git`);
