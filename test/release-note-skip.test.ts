@@ -25,8 +25,9 @@ const EN = "# A\n\nText.\n";
 let userName: string | null = "Jane Dev";
 beforeEach(() => {
   userName = "Jane Dev";
-  setRunner(async (_cwd, args) => {
-    if (args[0] === "rev-parse") return { code: 0, out: tmpdir(), err: "" };
+  setRunner(async (cwd, args) => {
+    if (args[0] === "rev-parse")
+      return { code: 0, out: cwd.startsWith(tmpdir()) ? tmpdir() : cwd, err: "" };
     if (args[0] === "log")
       return { code: 0, out: `subject of ${args.at(-1)?.slice(0, 7)}`, err: "" };
     if (args[0] === "config")
@@ -70,6 +71,20 @@ describe("skipCommits", () => {
     expect(text).toContain("Recorded on prod");
     expect(text).toContain("0123abc: skipped on prod");
     expect(text).toContain("89abcde: already skipped on prod");
+  });
+
+  test("a cwd in a subfolder runs manage.py at the checkout top", async () => {
+    setRunner(async (_cwd, args) =>
+      args[0] === "rev-parse"
+        ? { code: 0, out: CHECKOUT_DIR, err: "" }
+        : { code: 0, out: "", err: "" },
+    );
+    const spawn = fakeSpawn({ code: 0, output: skipped(SHA) });
+    const sub = { cwd: `${CHECKOUT_DIR}/core/logic`, machine: null };
+    const text = await skipCommits(spawn.spawn, TOKEN, sub, [SHA], "r", "d", undefined, "linux");
+    expect(spawn.calls[0]?.cwd).toBe(CHECKOUT_DIR);
+    expect(spawn.calls[0]?.cmd[0]).toBe(`${CHECKOUT_DIR}/.venv/bin/python`);
+    expect(text).toContain("Recorded on prod");
   });
 
   test("a subject goes along as --subject", async () => {

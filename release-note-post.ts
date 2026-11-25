@@ -10,7 +10,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { commonDir } from "./git";
+import { commonDir, topLevel } from "./git";
 import type { ExtensionApi } from "./prifly-api";
 
 export const TOKEN_SETTING = "releaseNotesToken";
@@ -179,6 +179,9 @@ async function runManage(
   args: string[],
   platform: string,
 ): Promise<Ran> {
+  // The session may sit in a subfolder (frontend/, core/logic/): manage.py and the venv are at the checkout's top.
+  const root = (await topLevel(at.cwd, at.machine).catch(() => null)) ?? at.cwd;
+  at = { cwd: root, machine: at.machine };
   const found = await findPython(spawn, at, platform);
   if (typeof found !== "string") return { started: false, why: found.why };
   const python = found;

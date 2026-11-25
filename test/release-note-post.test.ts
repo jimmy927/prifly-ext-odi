@@ -23,9 +23,9 @@ async function draft(): Promise<string> {
 }
 
 beforeEach(() =>
-  setRunner(async (_cwd, args) =>
+  setRunner(async (cwd, args) =>
     args[0] === "rev-parse"
-      ? { code: 0, out: tmpdir(), err: "" }
+      ? { code: 0, out: cwd.startsWith(tmpdir()) ? tmpdir() : cwd, err: "" }
       : { code: 0, out: PAGES, err: "" },
   ),
 );
