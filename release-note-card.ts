@@ -21,12 +21,10 @@ import type {
 import { FILES, type FileName, type NoteFiles, type Place, placeOf } from "./release-note-place";
 import {
   bunSpawn,
-  type Check,
   checkCommit,
-  folderName,
   NO_TOKEN,
   type PostSpawn,
-  postPlan,
+  postNote,
   storedToken,
 } from "./release-note-post";
 import { type Failure, locate, type Preview, renderPreviews } from "./release-note-preview";
@@ -95,21 +93,18 @@ export function checkJson(text: string): Record<string, unknown> {
 const SUMMARY =
   "Approve this release note. Once posted and its commit is deployed, product management or sales review and approve it in Artemis before customers see it.";
 
-/** The card's summary: in replace mode it first says what Confirm does to the note already on prod. */
-export function summaryOf(folder: string, check: Check): string {
-  return check.replaceable
-    ? `Confirming replaces the note ${folderName(folder)} already on prod, which no person has edited or approved yet; its commit and ticket stay as they are. ${SUMMARY}`
-    : SUMMARY;
-}
-
 /** What the card shows besides the files: the rendered pages. */
 export type View = {
+  /** The card's title; "Release note: <folder name>" when left out. */
+  title?: string;
   summary?: string;
   previews?: Preview[];
   /** The content tab's label; "Edit text" unless the box cannot be edited. */
   contentLabel?: string;
   /** Extra buttons on the card, only where the host has "confirm-alternatives". */
   alternatives?: ConfirmAlternative[];
+  /** Form fields left off the form (an edit cannot change the ticket or the date). */
+  omit?: string[];
 };
 
 /** The card for a drafted note: its box holds the two files. */
@@ -133,7 +128,7 @@ export function noteSpec(
       : { previews: view.previews, contentLabel: view.contentLabel ?? "Edit text" };
   const more = view.alternatives === undefined ? {} : { alternatives: view.alternatives };
   return {
-    title: `Release note: ${basename(folder)}`,
+    title: view.title ?? `Release note: ${basename(folder)}`,
     summary: view.summary ?? SUMMARY,
     content: noteBox(files),
     details: details.join("\n"),
@@ -206,7 +201,8 @@ export function formSpec(
   files: NoteFiles,
   view: View = {},
 ): ConfirmSpec & { form: ConfirmFormField[] } {
-  return { ...noteSpec(folder, files, view), form: noteForm(files) };
+  const form = noteForm(files).filter((field) => !(view.omit ?? []).includes(field.key));
+  return { ...noteSpec(folder, files, view), form };
 }
 
 /**
@@ -242,17 +238,19 @@ export function applyForm(
   return next;
 }
 
-const FIX_AND_CALL_AGAIN = "Fix the cause, then call odi_releasenote_confirm again. Post nothing.";
+const fixAndCallAgain = (tool: string): string =>
+  `Fix the cause, then call ${tool} again. Post nothing.`;
 
 /** The error for a render that failed: the reason, the exit code where there is one, and the whole stderr. */
-function failureError(
+export function failureError(
   { reason, stderr, code }: Failure,
   head = "the previews could not be rendered, so no card was shown and the reader has seen nothing",
+  tool = "odi_releasenote_confirm",
 ): Error {
   const lines = [`Not done: ${head} (${reason}).`];
   if (code !== null) lines.push(`Exit code: ${code}`);
   lines.push(`stderr:\n${stderr.trim() === "" ? "(empty)" : stderr.replace(/\n+$/, "")}`);
-  lines.push(FIX_AND_CALL_AGAIN);
+  lines.push(fixAndCallAgain(tool));
   return new Error(lines.join("\n"));
 }
 
@@ -262,21 +260,36 @@ async function viewOf(
   folder: string,
   machine: string | null,
   checkout: string | null,
-  summary: Promise<string>,
 ): Promise<View> {
-  if (!(api.features ?? []).includes("confirm-previews"))
-    throw new Error(
-      "Not done: this prifly window cannot draw previews (no confirm-previews), so no card was shown and the reader has seen nothing. Use a prifly window that has it, then call odi_releasenote_confirm again. Post nothing.",
-    );
+  needPreviews(api, "odi_releasenote_confirm");
   const rendered = await renderPreviews(folder, machine, checkout);
   if ("failed" in rendered) throw failureError(rendered.failed);
-  // The check ran beside the render; the card needs both.
-  const view: View = { summary: await summary, previews: rendered.previews };
+  const view: View = { summary: SUMMARY, previews: rendered.previews };
   if ((api.features ?? []).includes("confirm-alternatives")) view.alternatives = [DECLINE];
   return view;
 }
 
-const changed = (a: NoteFiles, b: NoteFiles): FileName[] =>
+/** Throws "Not done: ..." when this window cannot draw previews: no card without them. */
+export function needPreviews(api: NoteCardApi, tool: string): void {
+  if (!(api.features ?? []).includes("confirm-previews"))
+    throw new Error(
+      `Not done: this prifly window cannot draw previews (no confirm-previews), so no card was shown and the reader has seen nothing. Use a prifly window that has it, then call ${tool} again. Post nothing.`,
+    );
+}
+
+/** Which card the window can show: the form, the editable box, or (`edit` false) only a plain confirm. */
+export function cardKind(api: NoteCardApi): { form: boolean; edit: boolean } {
+  const features = api.features ?? [];
+  const form = api.confirmForm !== undefined && features.includes("confirm-form");
+  const edit = form || (api.confirmEdit !== undefined && features.includes("confirm-edit"));
+  if (!edit && (api.confirm === undefined || !features.includes("confirm")))
+    throw new Error(
+      "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may be posted unconfirmed.",
+    );
+  return { form, edit };
+}
+
+export const changed = (a: NoteFiles, b: NoteFiles): FileName[] =>
   FILES.filter((name) => a[name] !== b[name]);
 
 /**
@@ -336,17 +349,17 @@ async function askEdit(
  * still renders; the card is not shown again (a second card, almost the same as
  * the first, read as approving everything twice: 2026-11-16).
  */
-async function editOnce(
+export async function editOnce(
   api: NoteCardApi,
   place: Place,
-  machine: string | null,
-  checkout: string | null,
+  at: { machine: string | null; checkout: string | null },
   original: NoteFiles,
   form: boolean,
-  summary: Promise<string>,
+  view: View,
+  tool = "odi_releasenote_confirm",
 ): Promise<{ current: NoteFiles; approved: boolean } | ConfirmPicked> {
+  const { machine, checkout } = at;
   const folder = place.shown;
-  const view = await viewOf(api, folder, machine, checkout, summary);
   const asked = await askEdit(api, folder, original, view, form);
   if (asked === null) return { current: original, approved: false };
   // Declined on the card: nothing of the reader's edit is written.
@@ -364,6 +377,7 @@ async function editOnce(
       throw failureError(
         rendered.failed,
         `the reader confirmed an edit (${edited.join(", ")}, written to the folder), but the edited note could not be rendered, so it is not approved`,
+        tool,
       );
   }
   return { current, approved: true };
@@ -374,33 +388,22 @@ async function confirmNote(
   place: Place,
   machine: string | null,
   checkout: string | null,
-  checking: Promise<Check>,
-  post: (check: Check) => Promise<string>,
+  posted: () => Promise<string>,
   decline: () => Promise<string>,
 ): Promise<string> {
   const folder = place.shown;
-  const summary = checking.then((check) => summaryOf(folder, check));
-  const posted = async () => post(await checking);
-  const features = api.features ?? [];
-  const form = api.confirmForm !== undefined && features.includes("confirm-form");
-  const edit = form || (api.confirmEdit !== undefined && features.includes("confirm-edit"));
-  if (!edit && (api.confirm === undefined || !features.includes("confirm")))
-    throw new Error(
-      "Not done: this prifly window cannot show a confirm card, so the reader cannot approve the note. Nothing may be posted unconfirmed.",
-    );
+  const { form, edit } = cardKind(api);
   const original = await place.read();
   if (!edit) {
     // No editable box: nothing can have changed, so the files are left byte for byte.
-    const view = {
-      ...(await viewOf(api, folder, machine, checkout, summary)),
-      contentLabel: "Text",
-    };
+    const view = { ...(await viewOf(api, folder, machine, checkout)), contentLabel: "Text" };
     const answer = await api.confirm?.(noteSpec(folder, original, view));
     if (picked(answer)) return declined(answer, decline);
     const approved = answer === true;
     return answerOf(original, original, approved, approved ? await posted() : "");
   }
-  const done = await editOnce(api, place, machine, checkout, original, form, summary);
+  const view = await viewOf(api, folder, machine, checkout);
+  const done = await editOnce(api, place, { machine, checkout }, original, form, view);
   if ("alternative" in done) return declined(done, decline);
   return answerOf(original, done.current, done.approved, done.approved ? await posted() : "");
 }
@@ -411,7 +414,7 @@ export function releaseNoteTools(api: NoteCardApi, spawn: PostSpawn = bunSpawn):
     {
       name: "odi_releasenote_confirm",
       description:
-        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page), and en.md as an editable text with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows both files in one editable box); they confirm (possibly after editing: one Confirm approves the note as they left it, the edit is written into the folder and listed in the answer) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. When the reader confirms, this tool itself posts the note to prod as a draft (with the release-notes token the reader keeps in this extension's settings, which you never see) and the answer says whether it was posted; do not run post_release_note or use the vault. A folder named like an existing ODI release note that no person has edited or approved yet replaces that note on prod (the card says so; its commit and ticket stay as they are) instead of creating one; once a person has edited or approved it, it is refused and you use a new folder name. Commit nothing.",
+        "Show a drafted ODI release note to the reader for approval BEFORE posting it to prod. The reader sees the note as customers will see it (news email, To Do card, release notes page), and en.md as an editable text with release.json's fields as labelled fields and dropdowns in a form (an older prifly shows both files in one editable box); they confirm (possibly after editing: one Confirm approves the note as they left it, the edit is written into the folder and listed in the answer) or write feedback, which comes back as the answer: revise and call again. Without previews there is no card: when this prifly or the ODI checkout cannot draw them, an error comes back with the render's full stderr and exit code, and you must fix the cause and call again, posting nothing. When the reader confirms, this tool itself posts the note to prod as a draft (with the release-notes token the reader keeps in this extension's settings, which you never see) and the answer says whether it was posted; do not run post_release_note or use the vault. It only creates: a folder named like a note already on prod is refused, and you change that note with odi_releasenote_edit. Commit nothing.",
       inputSchema: {
         type: "object",
         properties: {
@@ -441,8 +444,16 @@ export function releaseNoteTools(api: NoteCardApi, spawn: PostSpawn = bunSpawn):
         const checkout = session?.cwd ? session.cwd : null;
         const place = placeOf(folder, machine);
         const at = locate(folder, machine);
-        // The check starts now, beside the previews; the post reads the reader's edits from the folder.
-        const { checking, post } = postPlan(spawn, token, at, checkout, commit, api.log?.bind(api));
+        // The post reads the reader's edits from the folder.
+        const post = async (): Promise<string> =>
+          checkout === null
+            ? "Not posted: this session's checkout is unknown, so post_release_note could not be run. The reader approved the note, but it is not on prod."
+            : postNote(spawn, token, {
+                folder: at.dir,
+                cwd: checkout,
+                machine: at.machine,
+                commit,
+              });
         const decline = async (): Promise<string> =>
           commit === null
             ? "Nothing could be recorded on prod (no commit was given)."
@@ -453,7 +464,7 @@ export function releaseNoteTools(api: NoteCardApi, spawn: PostSpawn = bunSpawn):
                 [commit],
                 "Declined on the release-note card",
               );
-        return confirmNote(api, place, machine, checkout, checking, post, decline);
+        return confirmNote(api, place, machine, checkout, post, decline);
       },
     },
     skipTool(api, spawn),

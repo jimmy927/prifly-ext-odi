@@ -96,8 +96,6 @@ export type Target = {
   commit: string | null;
 };
 
-export type Mode = "create" | "check" | "replace";
-
 /** The folder's own name: the last path segment, whichever separator the machine uses. */
 export const folderName = (folder: string): string =>
   folder
@@ -105,7 +103,7 @@ export const folderName = (folder: string): string =>
     .split(/[\\/]/)
     .pop() ?? folder;
 
-type Ran =
+export type Ran =
   | { started: true; shown: string; code: number; output: string }
   /** `why` finishes "Not ...: " sentences, already scrubbed. */
   | { started: false; why: string };
@@ -172,7 +170,7 @@ async function findPython(
  * output is replaced. A failed start or a machine this host cannot reach is
  * `started: false`.
  */
-async function runManage(
+export async function runManage(
   spawn: PostSpawn,
   token: string,
   at: { cwd: string; machine: string | null },
@@ -220,150 +218,54 @@ async function runManage(
   }
 }
 
-/**
- * Run `post_release_note` in one of its three modes. `--commit` goes only
- * with create; `--replace` never carries it. A start that failed is
- * `started: false`, its message about the approved note that is not on prod.
- */
-async function runCommand(
-  spawn: PostSpawn,
-  token: string,
-  target: Target,
-  mode: Mode,
-  platform: string,
-): Promise<
-  | { started: true; shown: string; code: number; output: string }
-  | { started: false; message: string }
-> {
-  const args = ["manage.py", "post_release_note", target.folder];
-  if (mode === "check") args.push("--check");
-  else if (mode === "replace") args.push("--replace");
-  else if (target.commit !== null) args.push("--commit", target.commit);
-  const ran = await runManage(spawn, token, target, args, platform);
-  if (ran.started) return ran;
-  return {
-    started: false,
-    message: `Not posted: ${ran.why} The reader approved the note, but it is not on prod.`,
-  };
-}
-
-const orNone = (output: string): string => (output === "" ? "(no output)" : output);
-
-/** What `--check` found: replaceable, not, or the check itself failed (`failed` says why, scrubbed). */
-export type Check = { replaceable: true } | { replaceable: false; failed: string | null };
-
-/** No check ran (no checkout): plain create. */
-export const NOT_CHECKED: Check = { replaceable: false, failed: null };
-
-/**
- * Ask ODI whether a note with this folder is on prod and still unedited and
- * unapproved. Never throws: a failed check is `failed`, and the caller creates as before.
- */
-export async function checkNote(
-  spawn: PostSpawn,
-  token: string,
-  target: Target,
-  platform: string = process.platform,
-): Promise<Check> {
-  const ran = await runCommand(spawn, token, target, "check", platform);
-  if (!ran.started) return { replaceable: false, failed: ran.message };
-  if (ran.code !== 0)
-    return {
-      replaceable: false,
-      failed: `${ran.shown} exited with code ${ran.code}: ${orNone(ran.output)}`,
-    };
-  const lines = ran.output
+/** The last `ODI-RESULT {json}` line post_release_note printed, or null: lines around it (Django's settings warnings, log lines) are ignored. */
+export function parseResult(output: string): Record<string, unknown> | null {
+  const line = output
     .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
-  const answer = lines.length === 1 ? /^(not )?replaceable (.+)$/.exec(lines[0] ?? "") : null;
-  if (answer === null)
-    return {
-      replaceable: false,
-      failed: `${ran.shown} answered neither "replaceable <folder>" nor "not replaceable <folder>": ${orNone(ran.output)}`,
-    };
-  return answer[1] === undefined ? { replaceable: true } : { replaceable: false, failed: null };
+    .map((one) => one.trim())
+    .findLast((one) => one.startsWith(RESULT_MARK));
+  if (line === undefined) return null;
+  try {
+    const parsed: unknown = JSON.parse(line.slice(RESULT_MARK.length));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
-/**
- * What a confirmed card does with the note: `checking` is the `--check`
- * (started now; a failed one is logged through `log` and means plain create),
- * and `post` runs `--replace` (never with the commit, which ODI rejects) or
- * create after the reader's Confirm.
- */
-export function postPlan(
-  spawn: PostSpawn,
-  token: string,
-  at: { dir: string; machine: string | null },
-  checkout: string | null,
-  commit: string | null,
-  log?: (event: string, fields?: Record<string, string | number | boolean | null>) => void,
-): { checking: Promise<Check>; post: (check: Check) => Promise<string> } {
-  const target = (cwd: string, withCommit: string | null): Target => ({
-    folder: at.dir,
-    cwd,
-    machine: at.machine,
-    commit: withCommit,
-  });
-  const checking =
-    checkout === null
-      ? Promise.resolve(NOT_CHECKED)
-      : checkNote(spawn, token, target(checkout, null)).then((check) => {
-          if (!check.replaceable && check.failed !== null)
-            log?.("release_note_check_failed", { folder: at.dir, message: check.failed });
-          return check;
-        });
-  const post = async (check: Check): Promise<string> => {
-    if (checkout === null)
-      return "Not posted: this session's checkout is unknown, so post_release_note could not be run. The reader approved the note, but it is not on prod.";
-    if (check.replaceable)
-      return postNote(spawn, token, target(checkout, null), undefined, "replace");
-    return postNote(
-      spawn,
-      token,
-      target(checkout, commit),
-      undefined,
-      "create",
-      check.failed !== null,
-    );
-  };
-  return { checking, post };
-}
+export const RESULT_MARK = "ODI-RESULT ";
 
-/** Said after a refused create when the check failed too: the checkout's command may predate --replace. */
-const PREDATES =
-  " The session's ODI checkout may predate `post_release_note --replace`; merge origin/master into it and call odi_releasenote_confirm again.";
+export const orNone = (output: string): string => (output === "" ? "(no output)" : output);
+
+/** Said when a note with this folder is on prod already: an edit is a tool of its own. */
+export const exists = (name: string): string =>
+  `Not posted: a note ${name} is already on prod. Nothing was changed. To change it, call odi_releasenote_edit with this folder; for a new note use a new folder name.`;
 
 /**
- * Create the note, or (`mode` "replace") replace the unedited one already on
- * prod, and say what happened, as text for the session. A non-zero exit, a
- * failed start or a machine this host cannot reach says "Not posted"; a note
- * a person got to on prod first is a one-line refusal. `checkFailed`: the
- * earlier `--check` failed, for the hint on a refused create.
+ * Create the note as a draft on prod and say what happened, as text for the
+ * session. A non-zero exit, a failed start or a machine this host cannot reach
+ * says "Not posted"; a folder already on prod points at odi_releasenote_edit.
  */
 export async function postNote(
   spawn: PostSpawn,
   token: string,
   target: Target,
   platform: string = process.platform,
-  mode: "create" | "replace" = "create",
-  checkFailed = false,
 ): Promise<string> {
-  const ran = await runCommand(spawn, token, target, mode, platform);
-  if (!ran.started) return ran.message;
+  const args = ["manage.py", "post_release_note", target.folder];
+  if (target.commit !== null) args.push("--commit", target.commit);
+  const ran = await runManage(spawn, token, target, args, platform);
+  if (!ran.started)
+    return `Not posted: ${ran.why} The reader approved the note, but it is not on prod.`;
   const name = folderName(target.folder);
-  if (ran.code !== 0) {
-    if (mode === "replace" && ran.output.includes("not replaceable:"))
-      return `Not replaced: a person edited or approved ${name} on prod after the card was shown, so it was left as it is. Nothing was changed.`;
-    if (mode === "create" && ran.output.includes("already exists"))
-      return `Not posted: a note ${name} is already on prod and a person has edited or approved it, so it cannot be replaced. Nothing was changed; use a new folder name for a new note.${checkFailed ? PREDATES : ""}`;
+  const result = parseResult(ran.output);
+  if (result?.["status"] === "exists" || (ran.code !== 0 && ran.output.includes("already exists")))
+    return exists(name);
+  if (ran.code !== 0)
     return `Not posted: ${ran.shown} exited with code ${ran.code}; the reader approved the note, but it is not on prod. Output:\n${orNone(ran.output)}`;
-  }
-  const head =
-    mode === "replace"
-      ? `Replaced on prod: ${name} (${ran.shown}, exit code 0).`
-      : `Posted as a draft on prod: ${ran.shown} (exit code 0).`;
-  return `${head} Output:\n${orNone(ran.output)}\nCommit nothing; the note lives on prod, not in git.`;
+  return `Posted as a draft on prod: ${ran.shown} (exit code 0). Output:\n${orNone(ran.output)}\nCommit nothing; the note lives on prod, not in git.`;
 }
 
 /**

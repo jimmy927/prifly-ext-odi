@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { setRunner } from "../git";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 import { type NoteCardApi, releaseNoteTools } from "../release-note-card";
-import { checkCommit, checkNote, NO_TOKEN, type PostSpawn, postNote } from "../release-note-post";
-import { CHECKOUT_DIR, fakeSpawn, NOT_THERE, TOKEN, withToken } from "./note-token";
+import { checkCommit, NO_TOKEN, type PostSpawn, parseResult, postNote } from "../release-note-post";
+import { CHECKOUT_DIR, fakeSpawn, TOKEN, withToken } from "./note-token";
 
 const JSON_TEXT = `${JSON.stringify({ audience: "all", level: "small", summary_en: "A" }, null, 2)}\n`;
 const EN = "# A\n\nText.\n";
@@ -285,202 +285,76 @@ describe("checkCommit and postNote", () => {
   });
 });
 
-const REPLACEABLE = { code: 0, output: "replaceable X\n" };
+/** What manage.py printed on 2026-11-27: Django's settings warnings and a log line around the answer. */
+const NOISY = [
+  "Unable to find local_settings.py",
+  "Unable to find local_passwords.py",
+  "INFO 2026-11-27 16:33:02 core.logic: starting",
+  'ODI-RESULT {"status":"shown","folder":"2026-11-27-x","revision":"abc"}',
+  "",
+].join("\n");
 
-describe("checkNote parses --check", () => {
-  const target = { folder: "/home/j/2026-11-17-x", cwd: "/home/j/odi", machine: null, commit: SHA };
-  const run = (answer: { code: number; output: string }) =>
-    checkNote(fakeSpawn(undefined, answer).spawn, TOKEN, target, "linux");
-
-  test("both lines, and the argv is --check with no --commit and no token", async () => {
-    expect(await run({ code: 0, output: "replaceable 2026-11-17-x\n" })).toEqual({
-      replaceable: true,
+describe("parseResult reads the ODI-RESULT line", () => {
+  test("the noise around it is ignored", () => {
+    expect(parseResult(NOISY)).toEqual({
+      status: "shown",
+      folder: "2026-11-27-x",
+      revision: "abc",
     });
-    expect(await run({ code: 0, output: "not replaceable 2026-11-17-x\n" })).toEqual({
-      replaceable: false,
-      failed: null,
-    });
-    const spawn = fakeSpawn(undefined, REPLACEABLE);
-    await checkNote(spawn.spawn, TOKEN, target, "linux");
-    expect(spawn.checks[0]?.cmd).toEqual([
-      "/home/j/odi/.venv/bin/python",
-      "manage.py",
-      "post_release_note",
-      target.folder,
-      "--check",
-    ]);
-    expect(spawn.checks[0]?.cmd.join(" ")).not.toContain(TOKEN);
-    expect(spawn.checks[0]?.env["ODI_RELEASE_NOTES_TOKEN"]).toBe(TOKEN);
   });
 
-  test("a non-zero exit, other output or a throwing spawn is a failed check, scrubbed", async () => {
-    const old = await run({ code: 2, output: `error: unrecognized arguments: --check ${TOKEN}` });
-    expect(old).toMatchObject({ replaceable: false });
-    const failed = "failed" in old ? String(old.failed) : "";
-    expect(failed).toContain("unrecognized arguments: --check");
-    expect(failed).not.toContain(TOKEN);
-    for (const output of ["maybe\n", "replaceable a\nreplaceable b\n"]) {
-      const other = (await run({ code: 0, output })) as { failed: string | null };
-      expect(other.failed).toContain('answered neither "replaceable <folder>"');
-    }
-    const thrown = await checkNote(
-      async () => {
-        throw new Error(`boom ${TOKEN}`);
-      },
-      TOKEN,
-      target,
-      "linux",
-    );
-    expect(JSON.stringify(thrown)).not.toContain(TOKEN);
-    expect(thrown).toMatchObject({ replaceable: false });
-  });
-
-  test("a WSL checkout runs --check and --replace through wsl.exe with the token in WSLENV", async () => {
-    const wsl = { folder: "/home/j/note", cwd: "/home/j/odi", machine: "wsl-Ubuntu", commit: SHA };
-    const spawn = fakeSpawn({ code: 0, output: "ok\n" }, REPLACEABLE);
-    expect(await checkNote(spawn.spawn, TOKEN, wsl, "win32")).toEqual({ replaceable: true });
-    const text = await postNote(spawn.spawn, TOKEN, wsl, "win32", "replace");
-    expect(text).toContain("Replaced on prod");
-    for (const call of [spawn.checks[0], spawn.calls[0]]) {
-      expect(call?.cmd.slice(0, 6)).toEqual([
-        "wsl.exe",
-        "-d",
-        "Ubuntu",
-        "--cd",
-        "/home/j/odi",
-        "--exec",
-      ]);
-      expect(call?.cmd.join(" ")).not.toContain(TOKEN);
-      expect(call?.env["WSLENV"]).toContain("ODI_RELEASE_NOTES_TOKEN");
-      expect(call?.env["ODI_RELEASE_NOTES_TOKEN"]).toBe(TOKEN);
-    }
-    expect(spawn.calls[0]?.cmd).toContain("--replace");
-    expect(spawn.calls[0]?.cmd).not.toContain("--commit");
+  test("the last result line wins; none, or broken JSON, is null", () => {
+    expect(parseResult('ODI-RESULT {"status":"a"}\nODI-RESULT {"status":"b"}')).toEqual({
+      status: "b",
+    });
+    expect(parseResult("replaceable x\n")).toBeNull();
+    expect(parseResult("ODI-RESULT {oops")).toBeNull();
+    expect(parseResult('ODI-RESULT ["a"]')).toBeNull();
   });
 });
 
-describe("odi_releasenote_confirm replaces an unedited note", () => {
-  test("replaceable: the card says so, Confirm spawns --replace without --commit", async () => {
+describe("odi_releasenote_confirm only creates", () => {
+  test("no --check or --replace is ever run, and the card summary says nothing of replacing", async () => {
     const folder = await draft();
-    const name = folder.split("/").pop();
     const card = window((box) => box);
-    const spawn = fakeSpawn(
-      { code: 0, output: `${name}: replaced with 1 picture(s) ${TOKEN}\n` },
-      REPLACEABLE,
-    );
-    const answer = await call(withToken(card.api), { folder, commit: SHA }, spawn);
-    const summary = card.specs[0]?.summary ?? "";
-    expect(summary.startsWith(`Confirming replaces the note ${name} already on prod`)).toBe(true);
-    expect(summary).toContain("no person has edited or approved yet");
-    expect(summary).toContain("its commit and ticket stay as they are");
-    expect(spawn.checks).toHaveLength(1);
+    const spawn = fakeSpawn();
+    await call(withToken(card.api), { folder, commit: SHA }, spawn);
+    expect(spawn.checks).toHaveLength(0);
     expect(spawn.calls).toHaveLength(1);
-    expect(spawn.calls[0]?.cmd).toEqual([
-      `${CHECKOUT_DIR}/.venv/bin/python`,
-      "manage.py",
-      "post_release_note",
-      folder,
-      "--replace",
-    ]);
-    expect(spawn.calls[0]?.cmd.join(" ")).not.toContain(TOKEN);
-    expect(answer).toContain(`Replaced on prod: ${name}`);
-    expect(answer).toContain("replaced with 1 picture(s) [redacted]");
-    expect(answer).toContain("Commit nothing");
-    expect(answer).not.toContain(TOKEN);
-  });
-
-  test("cancel after a replaceable check spawns no replace", async () => {
-    const folder = await draft();
-    const spawn = fakeSpawn(undefined, REPLACEABLE);
-    await call(withToken(window(() => null).api), { folder }, spawn);
-    expect(spawn.calls).toHaveLength(0);
-  });
-
-  test("not replaceable: the card and the create are exactly as before", async () => {
-    const folder = await draft();
-    const card = window((box) => box);
-    const spawn = fakeSpawn(undefined, { code: 0, output: "not replaceable x\n" });
-    const answer = await call(withToken(card.api), { folder, commit: SHA }, spawn);
-    expect(card.specs[0]?.summary).not.toContain("replaces");
-    expect(spawn.calls[0]?.cmd.slice(-2)).toEqual(["--commit", SHA]);
     expect(spawn.calls[0]?.cmd).not.toContain("--replace");
-    expect(answer).toContain("Posted as a draft on prod");
-  });
-
-  test("a failed check is create mode and is logged, the card still shows", async () => {
-    const folder = await draft();
-    const logged: string[] = [];
-    const card = window((box) => box);
-    const spawn = fakeSpawn(undefined, {
-      code: 2,
-      output: `manage.py: error: unrecognized arguments: --check ${TOKEN}`,
-    });
-    const answer = await call(
-      withToken({
-        ...card.api,
-        log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`),
-      }),
-      { folder },
-      spawn,
-    );
-    expect(card.specs).toHaveLength(1);
     expect(card.specs[0]?.summary).not.toContain("replaces");
-    expect(answer).toContain("Posted as a draft on prod");
-    expect(logged).toHaveLength(1);
-    expect(logged[0]).toContain("release_note_check_failed");
-    expect(logged[0]).toContain("unrecognized arguments");
-    expect(logged[0]).not.toContain(TOKEN);
   });
 
-  test("replace refused: a person edited it meanwhile", async () => {
+  test("a folder already on prod points at odi_releasenote_edit, new and old checkouts alike", async () => {
     const folder = await draft();
     const name = folder.split("/").pop();
-    const spawn = fakeSpawn(
-      { code: 1, output: "CommandError: not replaceable: edited\n" },
-      REPLACEABLE,
-    );
-    const answer = await call(withToken(window((box) => box).api), { folder }, spawn);
-    expect(answer).toContain(
-      `Not replaced: a person edited or approved ${name} on prod after the card was shown, so it was left as it is. Nothing was changed.`,
-    );
-    expect(answer).not.toContain("Replaced on prod");
+    const answers = [
+      { code: 3, output: `noise\nODI-RESULT {"status":"exists","folder":"${name}"}\n` },
+      {
+        code: 1,
+        output:
+          "draft refused (400): {'folder': ['release note with this folder already exists.']}",
+      },
+    ];
+    for (const body of answers) {
+      const answer = await call(withToken(window((box) => box).api), { folder }, fakeSpawn(body));
+      expect(answer).toContain(`Not posted: a note ${name} is already on prod.`);
+      expect(answer).toContain("call odi_releasenote_edit with this folder");
+      expect(answer).not.toContain("a person has edited");
+    }
   });
 
-  test("create refused: the note exists and a person touched it", async () => {
+  test("other failures are not posted, with the exit code and scrubbed output", async () => {
     const folder = await draft();
-    const name = folder.split("/").pop();
-    const body = {
-      code: 1,
-      output: "draft refused (400): {'folder': ['release note with this folder already exists.']}",
-    };
-    const plain = await call(withToken(window((box) => box).api), { folder }, fakeSpawn(body));
-    expect(plain).toContain(
-      `Not posted: a note ${name} is already on prod and a person has edited or approved it, so it cannot be replaced. Nothing was changed; use a new folder name for a new note.`,
-    );
-    expect(plain).not.toContain("predate");
-    const old = await call(
+    const answer = await call(
       withToken(window((box) => box).api),
       { folder },
-      fakeSpawn(body, { code: 2, output: "unrecognized arguments: --check" }),
+      fakeSpawn({ code: 3, output: `boom ${TOKEN}` }),
     );
-    expect(old).toContain("use a new folder name for a new note.");
-    expect(old).toContain("may predate `post_release_note --replace`; merge origin/master");
-  });
-
-  test("other failures keep today's text in both modes", async () => {
-    const folder = await draft();
-    const fail = { code: 3, output: `boom ${TOKEN}` };
-    for (const check of [NOT_THERE, REPLACEABLE]) {
-      const answer = await call(
-        withToken(window((box) => box).api),
-        { folder },
-        fakeSpawn(fail, check),
-      );
-      expect(answer).toContain(
-        "exited with code 3; the reader approved the note, but it is not on prod",
-      );
-      expect(answer).toContain("boom [redacted]");
-      expect(answer).not.toContain(TOKEN);
-    }
+    expect(answer).toContain(
+      "exited with code 3; the reader approved the note, but it is not on prod",
+    );
+    expect(answer).toContain("boom [redacted]");
+    expect(answer).not.toContain(TOKEN);
   });
 });
