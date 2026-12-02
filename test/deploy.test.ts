@@ -201,6 +201,23 @@ describe("git.forkPoint", () => {
     sh(dir, "reflog", "expire", "--expire=now", "--all");
     expect(await git.forkPoint(dir, "origin/master")).toBe(await git.head(dir));
   });
+  test("a landed branch whose reflog starts at a fast-forward keeps its own commits", async () => {
+    const dir = repo();
+    sh(dir, "commit", "-q", "--allow-empty", "-m", "two");
+    sh(dir, "update-ref", "refs/remotes/origin/master", "HEAD");
+    sh(dir, "checkout", "-q", "-b", "work", "HEAD~1");
+    sh(dir, "reflog", "expire", "--expire=now", "refs/heads/work");
+    sh(dir, "merge", "-q", "--ff-only", "origin/master");
+    const start = await git.head(dir);
+    sh(dir, "commit", "-q", "--allow-empty", "-m", "three");
+    sh(dir, "update-ref", "refs/remotes/origin/master", "HEAD");
+    const head = await git.head(dir);
+    const fork = await git.forkPoint(dir, "origin/master");
+    expect(fork).toBe(start);
+    expect(fork).not.toBe(head);
+    expect(deployState(true, true, head !== fork)).not.toBe("no-commits");
+    expect(deployState(true, false, head !== fork)).toBe("waiting");
+  });
   test("uncommitted changes are seen", async () => {
     const dir = repo();
     expect(await git.hasUncommitted(dir)).toBe(false);

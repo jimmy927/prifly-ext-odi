@@ -138,9 +138,12 @@ export async function topLevel(cwd: string, machine?: Machine): Promise<string |
 }
 
 /**
- * Where the session's work starts: the commit the branch was created from (its
- * first reflog entry), else where HEAD leaves origin/master. A HEAD equal to it
- * means the session has no commits of its own. Master itself has no such start.
+ * Where the session's work starts: the commit of the branch's oldest reflog
+ * entry, whatever its message (older entries may have expired, leaving a
+ * fast-forward merge first), else where HEAD leaves origin/master. The fallback
+ * also covers a branch with no fork ("commit (initial)", "clone:") and one with
+ * no reflog. A HEAD equal to it means the session has no commits of its own.
+ * Master itself has no such start.
  */
 export async function forkPoint(cwd: string, master: string, machine?: Machine): Promise<string> {
   const branch = await branchName(cwd, machine);
@@ -151,7 +154,8 @@ export async function forkPoint(cwd: string, master: string, machine?: Machine):
       machine,
     );
     const [sha = "", message = ""] = (out.split("\n").at(-1) ?? "").split("\x1f");
-    if (code === 0 && message.startsWith("branch: Created from")) return sha;
+    const noFork = message.startsWith("commit (initial)") || message.startsWith("clone:");
+    if (code === 0 && sha !== "" && !noFork) return sha;
   }
   return ok(cwd, ["merge-base", "HEAD", master], machine);
 }
