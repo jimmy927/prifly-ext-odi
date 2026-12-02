@@ -2,17 +2,23 @@
  * ODI's support-ticket API, as the launcher reads it: the queue, one ticket
  * whole, its hand-off text, its pictures, and setting its status.
  *
- * Every call carries the reader's support API key (`Authorization: Token …`),
- * issued in Artemis Web → Settings → API keys for a staff account and kept in
- * this extension's secret settings, which is what lets it see every ticket rather than only the
- * ones it reported. Artemis Web accepts such a key only on the support-ticket
- * endpoints and the staff view of Ask Artemis chats (`assistant-api.ts`). Two of the calls are newer than some ODI deploys: the
+ * Every call carries the reader's own sign-in (`Authorization: Bearer <access
+ * token>`, see `auth.ts`): a staff account, which is what lets it see every
+ * ticket rather than only the ones it reported, and the staff view of Ask
+ * Artemis chats (`assistant-api.ts`). An access token ODI refuses is renewed
+ * once through `Creds.renew` and the call repeated. Two of the calls are newer than some ODI deploys: the
  * compact queue (`?compact=true`) and the hand-off (`/handoff/`). Where prod
  * does not have them yet the full queue and a hand-off written here
  * (`support-text.ts`) stand in.
  */
 
-export type Creds = { base: string; token: string };
+export type Creds = {
+  base: string;
+  /** The access token; replaced by `renew`'s answer after a 401. */
+  token: string;
+  /** A fresh access token for a call refused with `stale`; throws when the sign-in has ended. */
+  renew?: (stale: string) => Promise<string>;
+};
 
 export type SupportAttachment = {
   id: number;
@@ -105,31 +111,42 @@ export function ticketUrl(base: string, id: number | string): string {
   return `${base}/support/${id}`;
 }
 
-/** Artemis Web answered 401: the key was revoked, or is not one of its keys. */
-export class KeyRefused extends Error {
+/** Artemis Web answered 401 even to a freshly renewed access token. */
+export class SignInRefused extends Error {
   constructor() {
     super(
-      "Artemis Web refused the support API key (revoked or wrong). Replace it in Settings → Extensions → ODI deploys with a fresh one from Artemis Web → Settings → API keys.",
+      "Artemis Web refused the sign-in even after renewing it. Sign out and in again with odi_support_sign_in.",
     );
   }
 }
 
-/** Artemis Web answered 403: not a staff account, or a call outside what the key reaches. */
-export class KeyForbidden extends Error {
+/** Artemis Web answered 403: the signed-in account is not staff, or may not use this part. */
+export class NotStaff extends Error {
   constructor() {
     super(
-      "Artemis Web refused this call: the key's account is not staff, or the key does not reach this part of Artemis Web. Issue a support API key from a staff account in Artemis Web → Settings → API keys.",
+      "Artemis Web refused this call: the signed-in account is not a staff account, or may not use this part of Artemis Web. Check the Artemis Web username in Settings → Extensions → ODI deploys.",
     );
   }
 }
 
 export async function call(creds: Creds, path: string, init: RequestInit = {}): Promise<Response> {
-  const response = await fetch(`${creds.base}${path}`, {
-    ...init,
-    headers: { ...init.headers, Authorization: `Token ${creds.token}`, Accept: "application/json" },
-  });
-  if (response.status === 401) throw new KeyRefused();
-  if (response.status === 403) throw new KeyForbidden();
+  const send = () =>
+    fetch(`${creds.base}${path}`, {
+      ...init,
+      headers: {
+        ...init.headers,
+        Authorization: `Bearer ${creds.token}`,
+        Accept: "application/json",
+      },
+    });
+  let response = await send();
+  if (response.status === 401 && creds.renew !== undefined) {
+    // Expired or revoked: one silent renewal, then the same call again.
+    creds.token = await creds.renew(creds.token);
+    response = await send();
+  }
+  if (response.status === 401) throw new SignInRefused();
+  if (response.status === 403) throw new NotStaff();
   return response;
 }
 

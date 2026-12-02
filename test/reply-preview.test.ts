@@ -8,8 +8,14 @@ import { checkNoHtml, HTML_REFUSAL, REPLY_FORMAT } from "../reply-format";
 import { replyTools } from "../support-reply";
 
 const realFetch = globalThis.fetch;
+/** Every Authorization header any fake ODI call here saw. */
+const auths: (string | null)[] = [];
 afterEach(() => {
   globalThis.fetch = realFetch;
+  // The sign-in's access token, never the static support key.
+  for (const auth of auths) expect(auth).toBe("Bearer secret");
+  expect(auths.some((auth) => auth?.startsWith("Token "))).toBe(false);
+  auths.length = 0;
 });
 
 const creds = { base: "https://odi.example", token: "secret" };
@@ -22,6 +28,7 @@ type Call = { url: string; method: string | undefined; body: unknown };
 function odi(preview: () => Response): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    auths.push(new Headers(init?.headers).get("Authorization"));
     calls.push({ url: String(url), method: init?.method, body: init?.body });
     if (String(url).includes("-preview/")) return preview();
     if (String(url).includes("assistant-conversations-staff"))

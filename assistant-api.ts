@@ -4,7 +4,7 @@
  * answer: ODI stores it and sends it to the customer as a staff reply on the
  * support ticket linked to the chat, opening one when the chat has none.
  *
- * The same support API key as the ticket calls (`support-api.ts`).
+ * The same sign-in as the ticket calls (`support-api.ts`, `auth.ts`).
  */
 
 import {

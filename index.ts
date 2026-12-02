@@ -64,7 +64,6 @@ import {
   supportAction,
   supportChips,
   supportChoices,
-  creds as supportCreds,
   supportFlag,
   supportLaunch,
   supportLaunched,
@@ -115,7 +114,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
   await mkdir(queueDir(api.folder), { recursive: true });
   // A request from `odi-snooze-until-deployed` is picked up at once, not at the next poll.
   const watcher = watch(queueDir(api.folder), () => void tick(current));
-  api.tools?.register(odiTools(api, () => supportCreds(current.support)));
+  api.tools?.register(odiTools(api, current.support.auth));
   // The Prod data chip follows an app starting or stopping at once, not at the next poll.
   api.onSessionApps?.(() => show(current));
   await tick(current);
@@ -474,7 +473,7 @@ export function panel(_panelId: string, request: PanelRequest): unknown {
   };
 }
 
-/** The support-ticket launcher's board: one row about the support API key until there is a usable one. */
+/** The support-ticket launcher's board: one row about signing in to Artemis Web until there is a valid sign-in. */
 export function choices(_launchId: string, query: string): Promise<LaunchChoice[] | LaunchBoard> {
   return supportChoices(here().support, query);
 }

@@ -554,6 +554,11 @@ export type ExtensionApi = {
    * Absent on a prifly host older than "extension vault".
    */
   vault?: ExtensionVaultApi;
+  /**
+   * The values of the settings the manifest declares, current at each read.
+   * Where `api.features` includes "settings"; absent on an older prifly.
+   */
+  settings?: Readonly<Record<string, boolean | number | string | string[]>>;
   /** MCP tools this extension serves to every session; see `ExtensionToolsApi`. */
   tools?: ExtensionToolsApi;
   /**

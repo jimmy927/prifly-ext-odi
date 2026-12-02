@@ -12,6 +12,7 @@ import {
   wakeText,
   wakeTime,
 } from "../support-text";
+import { secretsApi } from "./signed-in";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -160,7 +161,7 @@ describe("the ticket menu", () => {
   test("chip and card both carry them", async () => {
     const api = {
       folder: "/nonexistent",
-      vault: { read: async () => "key" },
+      ...secretsApi().api,
       sessions: () => [{ id: "s1", title: "S", cwd: "/", state: "idle" }],
       log: () => undefined,
     } as unknown as ExtensionApi;
@@ -199,7 +200,7 @@ describe("snoozing through the menu", () => {
     }) as typeof fetch;
     const api = {
       folder: "/nonexistent",
-      vault: { read: async () => "key" },
+      ...secretsApi().api,
       sessions: () => [],
       log: (event: string) => logged.push(event),
     } as unknown as ExtensionApi;

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createAuth } from "../auth";
 import { ownSecret } from "../own-secret";
-import type { ExtensionApi, LaunchBoard, LaunchChoice } from "../prifly-api";
+import type { ExtensionApi } from "../prifly-api";
 import { MISSING_ENTRY } from "../rabbit";
-import { loadSupport, supportChoices } from "../support";
 import { odiTools } from "../tools";
 
 const realFetch = globalThis.fetch;
@@ -13,7 +13,7 @@ afterEach(() => {
 /** A fake api with secrets and a vault, remembering what was read, set and logged. */
 function fake(options: { secret?: string; vault?: string; features?: string[] } = {}) {
   const store = new Map<string, string>();
-  if (options.secret !== undefined) store.set("supportApiKey", options.secret);
+  if (options.secret !== undefined) store.set("rabbitUrl", options.secret);
   const seen = {
     vaultReads: [] as string[],
     sets: [] as [string, string | null][],
@@ -83,53 +83,9 @@ describe("ownSecret", () => {
 
   test("a replaced key takes effect at once", async () => {
     const { api } = fake({ secret: "one" });
-    expect(await ownSecret(api, "supportApiKey", "odi-support-api-key")).toBe("one");
-    await api.secrets?.set("supportApiKey", "two");
-    expect(await ownSecret(api, "supportApiKey", "odi-support-api-key")).toBe("two");
-  });
-});
-
-describe("the support API key", () => {
-  const BASE = "https://odi.example";
-  const auths: (string | null)[] = [];
-  function fakeFetch() {
-    auths.length = 0;
-    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-      auths.push(new Headers(init?.headers).get("Authorization"));
-      return new Response("[]", { status: 200 });
-    }) as typeof fetch;
-  }
-
-  test("vault entry only: copied into supportApiKey, logged, and used", async () => {
-    fakeFetch();
-    const { api, seen, store } = fake({ vault: "vault-key" });
-    const at = await loadSupport(api, BASE, () => undefined);
-    expect(((await supportChoices(at, "")) as LaunchBoard).columns.length).toBeGreaterThan(0);
-    expect(auths.at(-1)).toBe("Token vault-key");
-    expect(store.get("supportApiKey")).toBe("vault-key");
-    expect(seen.logs).toContain(
-      "secret_migrated copied odi-support-api-key from the vault into this extension's secrets",
-    );
-  });
-
-  test("secret set: the vault is not read", async () => {
-    fakeFetch();
-    const { api, seen } = fake({ secret: "own-key", vault: "vault-key" });
-    const at = await loadSupport(api, BASE, () => undefined);
-    await supportChoices(at, "");
-    expect(auths.at(-1)).toBe("Token own-key");
-    expect(seen.vaultReads).toEqual([]);
-  });
-
-  test("neither: the row says to add it in Settings → Extensions → ODI deploys", async () => {
-    fakeFetch();
-    const { api } = fake();
-    const at = await loadSupport(api, BASE, () => undefined);
-    const rows = (await supportChoices(at, "")) as LaunchChoice[];
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.detail).toContain("Settings → Extensions → ODI deploys");
-    expect(rows[0]?.detail).not.toContain("Vault");
-    expect(auths).toEqual([]);
+    expect(await ownSecret(api, "rabbitUrl", "odi-prod-rabbitmq")).toBe("one");
+    await api.secrets?.set("rabbitUrl", "two");
+    expect(await ownSecret(api, "rabbitUrl", "odi-prod-rabbitmq")).toBe("two");
   });
 });
 
@@ -144,7 +100,7 @@ describe("the prod RabbitMQ URL", () => {
     return { auths, fetch: impl };
   }
   const tool = (api: ExtensionApi) => {
-    const found = odiTools(api, async () => ({ base: "x", token: "t" })).find(
+    const found = odiTools(api, createAuth(api, "https://odi.example")).find(
       (one) => one.name === "odi_prod_consumers",
     );
     expect(found).toBeDefined();

@@ -9,18 +9,15 @@
  * ODI checkout. The ticket then rides on that session's banner, where its menu
  * sets its status.
  *
- * There is no login. The queue is read with the support API key in this
- * extension's own secret setting `supportApiKey` (Settings → Extensions → ODI
- * deploys), issued from Artemis Web → Settings → API keys. A key already in
- * the Vault as `odi-support-api-key` is copied into the setting on first use
- * (`own-secret.ts`). It is read for every call and never kept. Without it, or
- * when Artemis Web refuses it, the board is one row saying what to do in the
- * settings. Which tickets each session was started from or linked to — a card's
+ * Every call is the reader's own sign-in to Artemis Web, a staff account with
+ * password and authenticator code (`auth.ts`); the access token is refreshed
+ * silently. Without a sign-in, or once Artemis Web ends it, the board is one
+ * row saying how to sign in again. Which tickets each session was started from or linked to — a card's
  * "Link to session…" opens prifly's session picker — is `support.json`.
  */
 
 import { dirname, join } from "node:path";
-import { OLD_SUPPORT_ENTRY, ownSecret, SETTINGS_PLACE, SUPPORT_FIELD } from "./own-secret";
+import { type Auth, createAuth, SignInRequired } from "./auth";
 import type {
   ActionPicked,
   Decoration,
@@ -37,10 +34,10 @@ import {
   attachment,
   type Creds,
   handoff,
-  KeyForbidden,
-  KeyRefused,
+  NotStaff,
   queue,
   SETTABLE,
+  SignInRefused,
   STATUSES,
   type SupportSummary,
   setStatus,
@@ -74,17 +71,11 @@ import {
 /** The manifest's `launch` id. */
 export const LAUNCHER = "support";
 
-/** The one row of the board while there is no usable key. */
-const SETUP_KEY = "setup:odi-support-key";
+/** The one row of the board while there is no usable sign-in. */
+const SETUP_KEY = "setup:odi-support-sign-in";
 
-/** There is no key to read: neither the extension's secret nor the old Vault entry holds one. */
-export class KeyMissing extends Error {
-  constructor() {
-    super(MISSING_TEXT);
-  }
-}
-
-const MISSING_TEXT = `Add the support API key in ${SETTINGS_PLACE} (Support API key). Issue it from Artemis Web → Settings → API keys.`;
+/** What the board's row and the row's pick say while nobody is signed in. */
+const SIGN_IN_TEXT = new SignInRequired("Not signed in to Artemis Web.").message;
 
 /** Big enough for a phone screenshot, small enough for a frame on the socket. */
 const PICTURE_LIMIT = 4_000_000;
@@ -100,6 +91,8 @@ export type Support = {
   api: ExtensionApi;
   /** ODI's address, "https://odi.artemisrec.com". */
   base: string;
+  /** The reader's sign-in to Artemis Web. */
+  auth: Auth;
   saved: Saved;
   tickets: SupportSummary[];
   /** Asked for again whenever the board or a chip changes. */
@@ -114,13 +107,18 @@ export async function loadSupport(
   const saved = (await Bun.file(join(api.folder, "support.json"))
     .json()
     .catch(() => null)) as { links?: unknown } | null;
-  return {
+  const at: Support = {
     api,
     base,
+    // Signing in or out changes what the board and the chips show.
+    auth: createAuth(api, base, () => {
+      void refreshTickets(at).then(redraw, redraw);
+    }),
     saved: { links: ticketLists(saved?.links) },
     tickets: [],
     redraw,
   };
+  return at;
 }
 
 /**
@@ -152,11 +150,9 @@ export function unlinkTicket(saved: Saved, sessionId: string, id: string): void 
   else saved.links[sessionId] = ids;
 }
 
-/** The key, read now: never kept, so a replaced or removed key takes effect at once. */
-export async function creds(at: Support): Promise<Creds> {
-  const token = await ownSecret(at.api, SUPPORT_FIELD, OLD_SUPPORT_ENTRY);
-  if (token === null) throw new KeyMissing();
-  return { base: at.base, token };
+/** The sign-in's access token now, refreshed when it is about to end; throws `SignInRequired` without one. */
+export function creds(at: Support): Promise<Creds> {
+  return at.auth.creds();
 }
 
 async function save(at: Support): Promise<void> {
@@ -169,7 +165,7 @@ export async function reloadSupport(at: Support): Promise<void> {
 }
 
 /**
- * The queue read again for the chips and the launcher's glow. Without a key
+ * The queue read again for the chips and the launcher's glow. Without a sign-in
  * nothing is asked and nothing is shown: no tickets, no glow.
  */
 export async function refreshTickets(at: Support): Promise<void> {
@@ -177,7 +173,7 @@ export async function refreshTickets(at: Support): Promise<void> {
   try {
     await reloadSupport(at);
   } catch (caught) {
-    if (caught instanceof KeyMissing) {
+    if (caught instanceof SignInRequired) {
       at.tickets = [];
       return;
     }
@@ -265,7 +261,7 @@ export function isSupportChip(key: string): boolean {
   return isTicketKey(key);
 }
 
-/** The board: a column per status, or the one row that says what is wrong with the key. */
+/** The board: a column per status, or the one row that says what is wrong with the sign-in. */
 export async function supportChoices(
   at: Support,
   query: string,
@@ -273,11 +269,11 @@ export async function supportChoices(
   try {
     await reloadSupport(at);
   } catch (caught) {
-    if (caught instanceof KeyMissing)
-      return [setupRow("Add the support API key in Settings", MISSING_TEXT)];
-    if (caught instanceof KeyRefused)
-      return [setupRow("Artemis Web refused the support API key", caught.message)];
-    if (caught instanceof KeyForbidden)
+    if (caught instanceof SignInRequired)
+      return [setupRow("Sign in to Artemis Web", caught.message)];
+    if (caught instanceof SignInRefused)
+      return [setupRow("Artemis Web refused the sign-in", caught.message)];
+    if (caught instanceof NotStaff)
       return [setupRow("Artemis Web refused this call", caught.message)];
     throw caught;
   }
@@ -364,7 +360,7 @@ export async function supportLaunch(
   cwd: string,
   machine: string | null = null,
 ): Promise<Launch> {
-  if (key === SETUP_KEY) return { prompt: "", message: MISSING_TEXT };
+  if (key === SETUP_KEY) return { prompt: "", message: SIGN_IN_TEXT };
   const id = ticketOf(key);
   const already = sessionsOf(at, id);
   if (already.length > 0 && input === "" && !again) {

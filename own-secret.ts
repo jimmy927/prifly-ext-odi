@@ -1,24 +1,21 @@
 /**
- * The extension's own secret settings (`supportApiKey`, `rabbitUrl`), with a
- * migration from the vault entries those keys used to live in.
+ * The extension's own secret settings (`rabbitUrl`), with a migration from
+ * the vault entry that key used to live in.
  *
- * MIGRATION-ONLY: the two old entry names stay in the manifest's `vault` list
- * so a key a reader already filed keeps working without retyping. Remove
- * `OLD_SUPPORT_ENTRY`, `OLD_RABBIT_ENTRY`, this file's vault fallback and the
- * manifest's `vault` list in a later release.
+ * MIGRATION-ONLY: the old entry name stays in the manifest's `vault` list so a
+ * key a reader already filed keeps working without retyping. Remove
+ * `OLD_RABBIT_ENTRY` and this file's vault fallback in a later release.
  */
 
 import type { ExtensionApi } from "./prifly-api";
 
 /** The manifest's secret setting ids; the value is `api.secrets.get(<id>)`. */
-export const SUPPORT_FIELD = "supportApiKey";
 export const RABBIT_FIELD = "rabbitUrl";
 
-/** Migration-only: the vault entries these keys lived in before they were settings. */
-export const OLD_SUPPORT_ENTRY = "odi-support-api-key";
+/** Migration-only: the vault entry this key lived in before it was a setting. */
 export const OLD_RABBIT_ENTRY = "odi-prod-rabbitmq";
 
-/** Where the reader adds a key; every message about a missing key says this. */
+/** Where the reader adds the key; every message about a missing key says this. */
 export const SETTINGS_PLACE = "Settings → Extensions → ODI deploys";
 
 type OwnSecretApi = Pick<ExtensionApi, "features" | "secrets" | "vault" | "log">;

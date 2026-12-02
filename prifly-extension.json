@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "main": "index.ts",
   "bin": "bin",
-  "vault": ["odi-support-api-key", "odi-prod-rabbitmq"],
+  "vault": ["odi-prod-rabbitmq", "odi-staff-password"],
   "prompt": "prompt.md",
   "settings": [
     {
@@ -16,11 +16,11 @@
       "default": false
     },
     {
-      "id": "supportApiKey",
-      "label": "Support API key",
-      "description": "A staff account's support API key, issued in Artemis Web → Settings → API keys. Kept in this extension's own secrets.",
-      "type": "secret",
-      "default": false
+      "id": "odiUsername",
+      "label": "Artemis Web username",
+      "description": "The staff account the support board, ticket sessions and Ask Artemis chats sign in as. The password and the authenticator code are asked on a card when a support action needs a sign-in (the odi_support_sign_in tool), never stored here: an optional Vault api-token entry named odi-staff-password holds the password, so the card asks for the code only.",
+      "type": "string",
+      "default": "jimmy"
     },
     {
       "id": "rabbitUrl",
@@ -42,7 +42,7 @@
       "id": "support",
       "label": "From an ODI support ticket…",
       "icon": "artemis",
-      "description": "The /support queue, read with the support API key in this extension's settings. The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
+      "description": "The /support queue, read as your own staff account, signed in with password and authenticator code (ask a session to sign in to Artemis Web). The session starts knowing the whole ticket: the conversation, the AI analysis and every attached picture.",
       "searchPlaceholder": "Filter by title, reporter, group or #id…"
     }
   ],

@@ -7,8 +7,14 @@ import { checkPictureLines, replyTools } from "../support-reply";
 import { replyHtml } from "../support-reply-card";
 
 const realFetch = globalThis.fetch;
+/** Every Authorization header any fake ODI call here saw. */
+const auths: (string | null)[] = [];
 afterEach(() => {
   globalThis.fetch = realFetch;
+  // The sign-in's access token, never the static support key.
+  for (const auth of auths) expect(auth).toBe("Bearer secret");
+  expect(auths.some((auth) => auth?.startsWith("Token "))).toBe(false);
+  auths.length = 0;
 });
 
 type Call = { url: string; method: string | undefined; body: unknown };
@@ -16,6 +22,7 @@ type Call = { url: string; method: string | undefined; body: unknown };
 function fakeFetch(answer: (call: Call) => Response): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    auths.push(new Headers(init?.headers).get("Authorization"));
     const call = { url: String(url), method: init?.method, body: init?.body };
     // The preview calls are covered in reply-preview.test.ts; here they only get an answer.
     if (call.url.includes("-preview/")) return Response.json({ subject: "S", html: "<p>ok</p>" });

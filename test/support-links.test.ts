@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ExtensionApi, LaunchBoard } from "../prifly-api";
 import { loadSupport, supportAction, supportChips, supportChoices, ticketLists } from "../support";
 import type { SupportSummary } from "../support-api";
+import { secretsApi } from "./signed-in";
 
 const SESSIONS = [
   { id: "aaaa1111-session", title: "Server Dev", cwd: "/odi", state: "idle" },
@@ -35,7 +36,7 @@ async function world(saved: unknown, rows: SupportSummary[]) {
   if (saved !== undefined) await writeFile(join(folder, "support.json"), JSON.stringify(saved));
   const api = {
     folder,
-    // No Vault: a reload after a link leaves the queue as it is.
+    // Not signed in: a reload after a link leaves the queue as it is.
     sessions: () => SESSIONS,
     log: () => undefined,
   } as unknown as ExtensionApi;
@@ -57,7 +58,7 @@ describe("support.json links", () => {
 describe("Link to session…", () => {
   test("a card's menu offers it, opening prifly's session picker", async () => {
     const at = await world(undefined, [row(56)]);
-    at.api.vault = { read: async () => "key" };
+    Object.assign(at.api, secretsApi().api);
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(JSON.stringify([row(56)]))) as unknown as typeof fetch;

@@ -7,8 +7,14 @@ import { assistantTools, type ConfirmCardApi } from "../assistant-correct";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 
 const realFetch = globalThis.fetch;
+/** Every Authorization header any fake ODI call here saw. */
+const auths: (string | null)[] = [];
 afterEach(() => {
   globalThis.fetch = realFetch;
+  // The sign-in's access token, never the static support key.
+  for (const auth of auths) expect(auth).toBe("Bearer secret");
+  expect(auths.some((auth) => auth?.startsWith("Token "))).toBe(false);
+  auths.length = 0;
 });
 
 type Call = {
@@ -60,6 +66,7 @@ function fakeOdi(correctStatus = 201): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
+    auths.push(headers.get("Authorization"));
     // ODI's preview is down here, so the card draws its fallback; reply-preview.test.ts covers the preview.
     if (String(url).includes("-preview/")) return new Response("down", { status: 503 });
     calls.push({
@@ -116,7 +123,7 @@ describe("odi_assistant_chat", () => {
     const calls = fakeOdi();
     const text = await tool({}, "odi_assistant_chat").call({ chat: "812" }, ctx(null));
     expect(calls[0]?.url).toBe("https://odi.example/api/v2/assistant-conversations-staff/812/");
-    expect(calls[0]?.auth).toBe("Token secret");
+    expect(calls[0]?.auth).toBe("Bearer secret");
     expect(text).toContain("Customer: Ada Lind (Acme)");
     expect(text).toContain("> Hur exporterar jag?");
     expect(text).toContain("## Answer, message 2");
@@ -148,7 +155,7 @@ describe("odi_assistant_correct", () => {
     );
     const post = calls.find((call) => call.method === "POST");
     expect(post?.url).toBe("https://odi.example/api/v2/assistant-conversations-staff/812/correct/");
-    expect(post?.auth).toBe("Token secret");
+    expect(post?.auth).toBe("Bearer secret");
     expect(JSON.parse(String(post?.body))).toEqual({
       message: 2,
       reason: "wrong_facts",
