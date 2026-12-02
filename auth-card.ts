@@ -73,7 +73,7 @@ function fields(savedPassword: boolean): ConfirmFormField[] {
       label: "Password",
       value: "",
       required: true,
-      hint: "Shown as you type; it goes only to Artemis Web, never to Claude.",
+      hint: "This field is not masked: the password shows as you type. It goes only to Artemis Web, never to Claude. File it in the Vault as the api-token entry odi-staff-password (level 1) and this card asks for the code only.",
     },
     code,
   ];
