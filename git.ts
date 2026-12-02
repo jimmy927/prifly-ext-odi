@@ -139,11 +139,13 @@ export async function topLevel(cwd: string, machine?: Machine): Promise<string |
 
 /**
  * Where the session's work starts: the commit of the branch's oldest reflog
- * entry, whatever its message (older entries may have expired, leaving a
- * fast-forward merge first), else where HEAD leaves origin/master. The fallback
- * also covers a branch with no fork ("commit (initial)", "clone:") and one with
- * no reflog. A HEAD equal to it means the session has no commits of its own.
- * Master itself has no such start.
+ * entry when that entry moved the branch to a point outside it ("branch:
+ * Created from", or a fast-forward merge or pull, which is what older entries
+ * expiring leaves first), else where HEAD leaves origin/master. Entries that
+ * record the session's own work ("commit: ...", amend, rebase, cherry-pick),
+ * a branch with no fork ("commit (initial)", "clone:") and a missing reflog all
+ * take the fallback. A HEAD equal to the result means the session has no
+ * commits of its own. Master itself has no such start.
  */
 export async function forkPoint(cwd: string, master: string, machine?: Machine): Promise<string> {
   const branch = await branchName(cwd, machine);
@@ -154,8 +156,9 @@ export async function forkPoint(cwd: string, master: string, machine?: Machine):
       machine,
     );
     const [sha = "", message = ""] = (out.split("\n").at(-1) ?? "").split("\x1f");
-    const noFork = message.startsWith("commit (initial)") || message.startsWith("clone:");
-    if (code === 0 && sha !== "" && !noFork) return sha;
+    const outside =
+      message.startsWith("branch: Created from") || message.endsWith(": Fast-forward");
+    if (code === 0 && sha !== "" && outside) return sha;
   }
   return ok(cwd, ["merge-base", "HEAD", master], machine);
 }

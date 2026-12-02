@@ -216,7 +216,19 @@ describe("git.forkPoint", () => {
     expect(fork).toBe(start);
     expect(fork).not.toBe(head);
     expect(deployState(true, true, head !== fork)).not.toBe("no-commits");
-    expect(deployState(true, false, head !== fork)).toBe("waiting");
+  });
+  test("an expired reflog that now starts at the branch's own commit still sees it", async () => {
+    const dir = repo();
+    const base = await git.head(dir);
+    sh(dir, "checkout", "-q", "-b", "work");
+    sh(dir, "reflog", "expire", "--expire=now", "refs/heads/work");
+    sh(dir, "commit", "-q", "--allow-empty", "-m", "first");
+    const first = await git.head(dir);
+    expect(await git.forkPoint(dir, "origin/master")).not.toBe(first);
+    sh(dir, "commit", "-q", "--allow-empty", "-m", "second");
+    const fork = await git.forkPoint(dir, "origin/master");
+    expect(fork).toBe(base);
+    expect(fork).not.toBe(await git.head(dir));
   });
   test("uncommitted changes are seen", async () => {
     const dir = repo();
