@@ -164,6 +164,7 @@ async function tick(at: World): Promise<void> {
       Date.now(),
     );
     at.snapshot = snapshot;
+    void refreshSessions(at.staging, at.api, snapshot.sessions);
     at.error = null;
     at.state.repoDir = repoDir;
     at.state.repoMachine = repoMachine;
@@ -172,7 +173,6 @@ async function tick(at: World): Promise<void> {
     await nudgeReleaseNotes(at, snapshot.groups, repoDir, repoMachine);
     prune(at);
     show(at);
-    void refreshSessions(at.staging, at.api, snapshot.sessions);
   } catch (caught) {
     // Prod unreachable, a failed fetch, a commit this checkout lacks: said in
     // the panel and the log, and tried again on the next tick.

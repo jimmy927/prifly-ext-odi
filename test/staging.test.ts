@@ -208,6 +208,13 @@ describe("parsePrList", () => {
   test("other labels do not count", () => {
     expect(parsePrList(one({ labels: [{ name: "staging-old" }] }))?.labeled).toBe(false);
   });
+  test("a fork's PR of the same branch name does not hide the repo's own", () => {
+    const out = JSON.stringify([
+      { number: 1, url: "f", headRefOid: OLD, isCrossRepository: true, labels: [] },
+      { number: 2, url: "o", headRefOid: HEAD, isCrossRepository: false, labels: [] },
+    ]);
+    expect(parsePrList(out)?.number).toBe(2);
+  });
   test("not JSON throws", () =>
     expect(() => parsePrList("gh: oops")).toThrow("did not answer JSON"));
   test("not a list throws", () => expect(() => parsePrList("{}")).toThrow("not answer a list"));
@@ -234,40 +241,54 @@ describe("readHealth", () => {
   });
 });
 
+type Fake = {
+  calls: string[];
+  labeled: boolean;
+  ghFails: string | null;
+  editFails: string | null;
+  /** The next list answers (with what it saw at once) only when this resolves. */
+  gate?: Promise<void> | undefined;
+  /** git cannot name the branch. */
+  branchFails?: string;
+};
+
+type Ran = { code: number; out: string; err: string };
+
+function ghEdit(fake: Fake, rest: string[]): Ran {
+  if (fake.editFails !== null) return { code: 1, out: "", err: fake.editFails };
+  fake.labeled = rest[2] === "--add-label";
+  return { code: 0, out: "", err: "" };
+}
+
+function ghList(fake: Fake): Ran {
+  if (fake.ghFails !== null) return { code: 127, out: "", err: fake.ghFails };
+  const labels = fake.labeled ? [{ name: "staging" }] : [];
+  const body = [{ number: 5, url: "u5", headRefOid: HEAD, isCrossRepository: false, labels }];
+  return { code: 0, out: JSON.stringify(body), err: "" };
+}
+
+/** git.shell runs `git -c <alias> odi-shell <args>`: the script is in the alias, its args follow. */
+async function fakeGit(fake: Fake, args: string[]): Promise<Ran> {
+  if (args[0] === "symbolic-ref") {
+    if (fake.branchFails !== undefined) throw new Error(fake.branchFails);
+    return { code: 0, out: "feature", err: "" };
+  }
+  const rest = args.slice(3);
+  const editing = (args[1] ?? "").includes("gh pr edit");
+  fake.calls.push(`${editing ? "edit" : "list"} ${rest.join(" ")}`);
+  if (editing) return ghEdit(fake, rest);
+  const answer = ghList(fake);
+  const gate = fake.gate;
+  fake.gate = undefined;
+  if (gate !== undefined) await gate;
+  return answer;
+}
+
 describe("the reader (fake gh through git.setRunner)", () => {
   afterEach(() => git.setRunner(null));
 
-  type Fake = {
-    calls: string[];
-    labeled: boolean;
-    ghFails: string | null;
-    editFails: string | null;
-  };
-
-  type Ran = { code: number; out: string; err: string };
-
-  function ghEdit(fake: Fake, rest: string[]): Ran {
-    if (fake.editFails !== null) return { code: 1, out: "", err: fake.editFails };
-    fake.labeled = rest[2] === "--add-label";
-    return { code: 0, out: "", err: "" };
-  }
-
-  function ghList(fake: Fake): Ran {
-    if (fake.ghFails !== null) return { code: 127, out: "", err: fake.ghFails };
-    const labels = fake.labeled ? [{ name: "staging" }] : [];
-    const body = [{ number: 5, url: "u5", headRefOid: HEAD, isCrossRepository: false, labels }];
-    return { code: 0, out: JSON.stringify(body), err: "" };
-  }
-
   function setup(fake: Fake, health: () => string | null) {
-    // git.shell runs `git -c <alias> odi-shell <args>`: the script is in the alias, its args follow.
-    git.setRunner(async (_cwd, args) => {
-      if (args[0] === "symbolic-ref") return { code: 0, out: "feature", err: "" };
-      const rest = args.slice(3);
-      const editing = (args[1] ?? "").includes("gh pr edit");
-      fake.calls.push(`${editing ? "edit" : "list"} ${rest.join(" ")}`);
-      return editing ? ghEdit(fake, rest) : ghList(fake);
-    });
+    git.setRunner((_cwd, args) => fakeGit(fake, args));
     const logs: string[] = [];
     const clock = { t: 1_000_000 };
     const fetcher = (async () => {
@@ -355,6 +376,48 @@ describe("the reader (fake gh through git.setRunner)", () => {
     clock.t += 30_000;
     await Bun.sleep(80);
     expect(fake.calls.length).toBe(reads);
+    staging.dispose();
+  });
+
+  test("a read begun before a start does not overwrite the starting chip", async () => {
+    const fake: Fake = { calls: [], labeled: false, ghFails: null, editFails: null };
+    const { staging, clock } = setup(fake, () => null);
+    await staging.refresh(rows);
+    expect(staging.chip("s1").label).toBe("Staging off");
+    clock.t += 6 * 60_000;
+    let release: () => void = () => undefined;
+    fake.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow = staging.refresh(rows);
+    await Bun.sleep(10);
+    await staging.action("staging:s1", "staging-start");
+    release();
+    await slow;
+    expect(staging.chip("s1").label).toBe("Staging starting…");
+    staging.dispose();
+  });
+
+  test("a branch git cannot name shows the error, not 'Open a PR first'", async () => {
+    const fake: Fake = {
+      calls: [],
+      labeled: false,
+      ghFails: null,
+      editFails: null,
+      branchFails: "boom",
+    };
+    const { staging } = setup(fake, () => null);
+    await staging.refresh(rows);
+    expect(staging.chip("s1").details).toEqual(["boom"]);
+    expect(fake.calls).toEqual([]);
+    staging.dispose();
+  });
+
+  test("the open-chip title is the label, not 'Staging · Staging off'", async () => {
+    const fake: Fake = { calls: [], labeled: false, ghFails: null, editFails: null };
+    const { staging } = setup(fake, () => null);
+    await staging.refresh(rows);
+    expect(staging.item("staging:s1").title).toBe("Staging off");
     staging.dispose();
   });
 });

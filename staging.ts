@@ -65,7 +65,8 @@ export type GhPr = {
 
 /**
  * The output of `gh pr list --json number,url,headRefOid,isCrossRepository,labels
- * --limit 1`: null for an empty list, else the first PR. Throws on anything
+ * --limit 30`: null for an empty list, else the first PR of the repo itself (a
+ * fork's only when no other). Throws on anything
  * that is not that JSON.
  */
 export function parsePrList(out: string): Pr | null {
@@ -77,7 +78,9 @@ export function parsePrList(out: string): Pr | null {
   }
   if (!Array.isArray(list)) throw new Error("gh pr list did not answer a list");
   if (list.length === 0) return null;
-  const first = list[0] as GhPr;
+  // A fork's PR from a branch of the same name must not hide the repo's own.
+  const own = list.find((one) => (one as GhPr).isCrossRepository !== true);
+  const first = (own ?? list[0]) as GhPr;
   if (typeof first.number !== "number" || typeof first.url !== "string") {
     throw new Error("gh pr list answered a PR without a number or url");
   }

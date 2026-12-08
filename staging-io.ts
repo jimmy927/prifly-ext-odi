@@ -32,7 +32,7 @@ export const TTL = { settled: 5 * 60_000, transient: 30_000, failed: 60_000 } as
 const HEALTH_TIMEOUT_MS = 10_000;
 
 const FIND_SCRIPT =
-  'gh pr list --repo "$1" --head "$2" --state open --json number,url,headRefOid,isCrossRepository,labels --limit 1';
+  'gh pr list --repo "$1" --head "$2" --state open --json number,url,headRefOid,isCrossRepository,labels --limit 30';
 const EDIT_SCRIPT = 'gh pr edit "$1" --repo "$2" "$3" "$4"';
 
 export type Row = { id: string; cwd: string; machine: string | null };
@@ -120,6 +120,10 @@ class Reader implements Staging {
   private readonly entries = new Map<string, Entry>();
   private readonly branches = new Map<string, string | null>();
   private readonly reading = new Map<string, Promise<void>>();
+  /** Sessions whose branch git could not name: their chip says why. */
+  private readonly branchErrors = new Map<string, string>();
+  /** By branch, how many times the label was toggled: a read that began before the latest toggle is dropped. */
+  private readonly toggles = new Map<string, number>();
   private rows: Row[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
@@ -166,13 +170,16 @@ class Reader implements Staging {
     const key = keyOf(branch);
     const running = this.reading.get(key);
     if (running !== undefined) return running;
+    const began = this.toggles.get(key) ?? 0;
+    const stale = (): boolean => (this.toggles.get(key) ?? 0) !== began;
     const job = this.read(branch, cwd, machine)
       .then((entry) => {
-        this.entries.set(key, entry);
+        if (!stale()) this.entries.set(key, entry);
       })
       .catch((caught: unknown) => {
         const message = caught instanceof Error ? caught.message : String(caught);
         this.deps.api.log("staging_read_failed", { branch, message });
+        if (stale()) return;
         this.entries.set(key, {
           pr: null,
           healthSha: null,
@@ -218,6 +225,8 @@ class Reader implements Staging {
   }
 
   chip(sessionId: string): Decoration {
+    const branchError = this.branchErrors.get(sessionId);
+    if (branchError !== undefined) return this.note(sessionId, branchError, this.now());
     const branch = this.branches.get(sessionId);
     const entry = branch === undefined ? undefined : this.entries.get(keyOf(branch));
     if (entry === undefined) return this.note(sessionId, "Reading the pull request…", this.now());
@@ -231,17 +240,26 @@ class Reader implements Staging {
     });
   }
 
+  private async refreshRow(row: Row): Promise<void> {
+    let branch: string | null;
+    try {
+      branch = await git.branchName(row.cwd, row.machine);
+      this.branchErrors.delete(row.id);
+    } catch (caught) {
+      // Not a detached HEAD: git could not be asked, and the chip says so.
+      const message = caught instanceof Error ? caught.message : String(caught);
+      this.deps.api.log("staging_branch_failed", { session: row.id, message });
+      this.branchErrors.set(row.id, firstLine(message));
+      this.branches.set(row.id, null);
+      return;
+    }
+    this.branches.set(row.id, branch);
+    if (this.due(this.entries.get(keyOf(branch)))) await this.load(branch, row.cwd, row.machine);
+  }
+
   async refresh(next: Row[]): Promise<void> {
     this.rows = next;
-    await Promise.all(
-      next.map(async (row) => {
-        const branch = await git.branchName(row.cwd, row.machine).catch(() => null);
-        this.branches.set(row.id, branch);
-        if (this.due(this.entries.get(keyOf(branch)))) {
-          await this.load(branch, row.cwd, row.machine);
-        }
-      }),
-    );
+    await Promise.all(next.map((row) => this.refreshRow(row)));
     // A branch no session is on any more is forgotten.
     const wanted = new Set(next.map((row) => keyOf(this.branches.get(row.id) ?? null)));
     for (const key of [...this.entries.keys()]) if (!wanted.has(key)) this.entries.delete(key);
@@ -280,8 +298,14 @@ class Reader implements Staging {
     if (pr === null) throw new Error(`No open PR for ${branch}.`);
     if (pr.fork) throw new Error(`PR #${pr.number} comes from a fork: it cannot get staging.`);
     if (pr.labeled === starting) {
-      this.entries.set(keyOf(branch), { ...entry, pr, at: this.now(), error: undefined });
-      this.deps.onChange();
+      this.entries.set(keyOf(branch), {
+        ...entry,
+        pr,
+        at: this.now(),
+        error: undefined,
+        removing: false,
+      });
+      if (!this.stopped) this.deps.onChange();
       return `PR #${pr.number} already ${starting ? "has" : "lacks"} the label "${LABEL}".`;
     }
     const flag = starting ? "--add-label" : "--remove-label";
@@ -291,6 +315,8 @@ class Reader implements Staging {
     if (ran.code !== 0) {
       throw new Error(ran.err.trim() || ran.out.trim() || `gh exited ${ran.code}`);
     }
+    // A read already under way saw the PR before this; its answer is dropped.
+    this.toggles.set(keyOf(branch), (this.toggles.get(keyOf(branch)) ?? 0) + 1);
     // The next read, in 30 s, says how far it is.
     this.entries.set(keyOf(branch), {
       ...entry,
@@ -300,7 +326,7 @@ class Reader implements Staging {
       removing: !starting,
     });
     api.log("staging_toggled", { pr: pr.number, label: starting ? "added" : "removed" });
-    this.deps.onChange();
+    if (!this.stopped) this.deps.onChange();
     this.schedule();
     return starting
       ? `Added the label "${LABEL}" to PR #${pr.number}. ${stagingUrl(pr.number)} comes up about 4 min after the image is built.`
@@ -310,7 +336,7 @@ class Reader implements Staging {
   item(key: string): LaunchItem {
     const decoration = this.chip(sessionOfStagingKey(key));
     return {
-      title: decoration.label === "Staging" ? "Staging" : `Staging · ${decoration.label}`,
+      title: decoration.label,
       ...(decoration.url === undefined ? {} : { url: decoration.url }),
       markdown: decoration.details.join("\n\n"),
     };

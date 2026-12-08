@@ -41,6 +41,44 @@ describe("activate", () => {
     expect(cwds[0]).toBe(join(import.meta.dir, ".."));
   });
 
+  test("the Staging chip is read even when the deploy step after the poll throws", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("", { headers: { "x-app-version": SHA } })) as unknown as typeof fetch;
+    git.setRunner(async (_cwd, args) => {
+      const line = args.join(" ");
+      if (line.startsWith("remote get-url")) {
+        return { code: 0, out: "git@github.com:artemisrec/odi.git", err: "" };
+      }
+      if (line.startsWith("symbolic-ref")) return { code: 0, out: "feature", err: "" };
+      if ((args[1] ?? "").includes("gh pr list")) return { code: 0, out: "[]", err: "" };
+      return { code: 0, out: SHA, err: "" };
+    });
+    const logged: [string, unknown][] = [];
+    const api = await fakeApi(logged);
+    // A snooze whose commit is live and whose wake message cannot be delivered: wake() throws.
+    const snooze = { sessionId: "s1", sha: SHA, message: "m", delayMs: 0 };
+    await Bun.write(join(api.folder, "state.json"), JSON.stringify({ snoozes: [snooze] }));
+    const shown: Record<string, { label: string }[]>[] = [];
+    Object.assign(api, {
+      sessions: () => [{ id: "s1", title: "s1", cwd: api.folder, state: "idle" }],
+      prompt: async () => {
+        throw new Error("no prompt");
+      },
+      show: (bySession: Record<string, { label: string }[]>) => void shown.push(bySession),
+      flag: () => undefined,
+      snooze: () => undefined,
+      snoozeOptions: () => undefined,
+    });
+    const stop = await activate(api);
+    await Bun.sleep(100);
+    stop();
+    globalThis.fetch = realFetch;
+    expect(logged.some(([event]) => event === "poll_failed")).toBe(true);
+    const labels = shown.flatMap((one) => (one["s1"] ?? []).map((chip) => chip.label));
+    expect(labels).toContain("Staging");
+  });
+
   test("still activates when git fails", async () => {
     git.setRunner(async () => ({ code: 128, out: "", err: "fatal: not a git repository" }));
     const logged: [string, unknown][] = [];
