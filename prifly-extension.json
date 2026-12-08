@@ -1,7 +1,7 @@
 {
   "id": "odi",
   "name": "ODI deploys",
-  "description": "Whether each ODI session's commit is live on prod, a snooze that wakes the session once it is, the commits waiting to be deployed, and sessions started from /support tickets.",
+  "description": "Whether each ODI session's commit is live on prod, a snooze that wakes the session once it is, the commits waiting to be deployed, a Staging chip that starts and stops each branch's pull request environment, and sessions started from /support tickets.",
   "version": "0.1.0",
   "main": "index.ts",
   "bin": "bin",

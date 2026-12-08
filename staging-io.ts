@@ -1,0 +1,351 @@
+/**
+ * The Staging chip's I/O: the PR through the reader's `gh` on the checkout's
+ * machine, the environment's healthcheck from this host, a cache per branch,
+ * and one timer that re-reads what is starting or being removed.
+ *
+ * GitHub is read beside the deploy poll, never in it: a slow or failing `gh`
+ * only leaves the chip as it was (or shows the error on the chip).
+ */
+
+import * as git from "./git";
+import { openUrl } from "./open-url";
+import type { Decoration, ExtensionApi, LaunchItem } from "./prifly-api";
+import {
+  healthUrl,
+  isStagingKey,
+  LABEL,
+  OPEN_PR,
+  type Pr,
+  parsePrList,
+  START,
+  STOP,
+  type StagingState,
+  sessionOfStagingKey,
+  stagingChip,
+  stagingState,
+  stagingUrl,
+} from "./staging";
+
+/** How long a branch's state is trusted: settled, in transition (starting, removing), and after a gh failure. */
+export const TTL = { settled: 5 * 60_000, transient: 30_000, failed: 60_000 } as const;
+
+const HEALTH_TIMEOUT_MS = 10_000;
+
+const FIND_SCRIPT =
+  'gh pr list --repo "$1" --head "$2" --state open --json number,url,headRefOid,isCrossRepository,labels --limit 1';
+const EDIT_SCRIPT = 'gh pr edit "$1" --repo "$2" "$3" "$4"';
+
+export type Row = { id: string; cwd: string; machine: string | null };
+
+type Entry = {
+  pr: Pr | null;
+  healthSha: string | null;
+  at: number;
+  /** gh's first line when the PR could not be read. */
+  error: string | undefined;
+  /** The reader just took the label off: shown until the next read. */
+  removing: boolean;
+  cwd: string;
+  machine: string | null;
+};
+
+export type StagingDeps = {
+  api: ExtensionApi;
+  /** "artemisrec/odi". */
+  repo: string;
+  /** The chips changed: show them. */
+  onChange: () => void;
+  fetcher?: typeof fetch;
+  now?: () => number;
+  /** How long a transition waits for its next read; tests shorten it. */
+  transientMs?: number;
+};
+
+export type Staging = {
+  chip(sessionId: string): Decoration;
+  refresh(rows: Row[]): Promise<void>;
+  /** Whether a chip key is a Staging chip's. */
+  owns(key: string): boolean;
+  /** A click on a chip's menu item, by the chip's key. */
+  action(key: string, actionId: string): Promise<string | undefined>;
+  /** The chip, whole, for a click on it, by its key. */
+  item(key: string): LaunchItem;
+  dispose(): void;
+};
+
+const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
+
+/** What a failed gh said: its first line, else the exit code. */
+function ghMessage(ran: { code: number; out: string; err: string }): string {
+  return firstLine(ran.err) || firstLine(ran.out) || `gh exited ${ran.code}`;
+}
+
+/** The environment's commit: 200 and an `x-app-version`; anything else (Traefik's 404, a timeout) is null. */
+export async function readHealth(
+  url: string,
+  fetcher: typeof fetch = fetch,
+): Promise<string | null> {
+  try {
+    const response = await fetcher(url, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    });
+    const sha = response.headers.get("x-app-version");
+    return response.status === 200 && sha !== null && sha !== "" ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The open PR of a branch, through gh on the checkout's machine; null when there is none. Throws gh's message. */
+export async function findPr(
+  repo: string,
+  branch: string,
+  cwd: string,
+  machine: string | null,
+): Promise<Pr | null> {
+  const ran = await git.shell(cwd, FIND_SCRIPT, [repo, branch], machine);
+  if (ran.code !== 0) throw new Error(ghMessage(ran));
+  return parsePrList(ran.out);
+}
+
+const keyOf = (branch: string | null): string => branch ?? "";
+
+class Reader implements Staging {
+  private readonly fetcher: typeof fetch;
+  private readonly now: () => number;
+  private readonly transientMs: number;
+  private readonly deps: StagingDeps;
+  /** By branch: sessions on one branch share a PR. "" is no branch (detached). */
+  private readonly entries = new Map<string, Entry>();
+  private readonly branches = new Map<string, string | null>();
+  private readonly reading = new Map<string, Promise<void>>();
+  private rows: Row[] = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private stopped = false;
+
+  constructor(deps: StagingDeps) {
+    this.deps = deps;
+    this.fetcher = deps.fetcher ?? fetch;
+    this.now = deps.now ?? Date.now;
+    this.transientMs = deps.transientMs ?? TTL.transient;
+  }
+
+  private stateOf(entry: Entry): StagingState {
+    return stagingState({ pr: entry.pr, healthSha: entry.healthSha, removing: entry.removing });
+  }
+
+  private transient(entry: Entry): boolean {
+    if (entry.error !== undefined) return false;
+    const state = this.stateOf(entry);
+    return state === "starting" || state === "removing";
+  }
+
+  private due(entry: Entry | undefined): boolean {
+    if (entry === undefined) return true;
+    let ttl: number = TTL.settled;
+    if (entry.error !== undefined) ttl = TTL.failed;
+    else if (this.transient(entry)) ttl = this.transientMs;
+    return this.now() - entry.at >= ttl;
+  }
+
+  private async read(branch: string | null, cwd: string, machine: string | null): Promise<Entry> {
+    const base = { at: this.now(), removing: false, cwd, machine, error: undefined };
+    // Master and a detached HEAD have no PR of their own: gh is not asked.
+    if (branch === null || branch === "master" || branch === "main") {
+      return { ...base, pr: null, healthSha: null };
+    }
+    const pr = await findPr(this.deps.repo, branch, cwd, machine);
+    const answers = pr !== null && !pr.fork;
+    const healthSha = answers ? await readHealth(healthUrl(pr.number), this.fetcher) : null;
+    return { ...base, pr, healthSha };
+  }
+
+  /** Read a branch once at a time; a failure becomes the chip's note and a log line. */
+  private load(branch: string | null, cwd: string, machine: string | null): Promise<void> {
+    const key = keyOf(branch);
+    const running = this.reading.get(key);
+    if (running !== undefined) return running;
+    const job = this.read(branch, cwd, machine)
+      .then((entry) => {
+        this.entries.set(key, entry);
+      })
+      .catch((caught: unknown) => {
+        const message = caught instanceof Error ? caught.message : String(caught);
+        this.deps.api.log("staging_read_failed", { branch, message });
+        this.entries.set(key, {
+          pr: null,
+          healthSha: null,
+          at: this.now(),
+          error: firstLine(message),
+          removing: false,
+          cwd,
+          machine,
+        });
+      })
+      .finally(() => {
+        this.reading.delete(key);
+      });
+    this.reading.set(key, job);
+    return job;
+  }
+
+  /** One timer for the whole extension, set only while some branch is starting or being removed. */
+  private schedule(): void {
+    if (this.stopped || this.timer !== undefined) return;
+    if (![...this.entries.values()].some((entry) => this.transient(entry))) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.rereadTransient();
+    }, this.transientMs);
+  }
+
+  private async rereadTransient(): Promise<void> {
+    const jobs: Promise<void>[] = [];
+    for (const [key, entry] of this.entries) {
+      if (this.transient(entry) && this.due(entry)) {
+        jobs.push(this.load(key === "" ? null : key, entry.cwd, entry.machine));
+      }
+    }
+    await Promise.all(jobs);
+    if (this.stopped) return;
+    this.deps.onChange();
+    this.schedule();
+  }
+
+  private note(sessionId: string, note: string, checkedAt: number): Decoration {
+    return stagingChip({ sessionId, state: "no-pr", pr: null, healthSha: null, checkedAt, note });
+  }
+
+  chip(sessionId: string): Decoration {
+    const branch = this.branches.get(sessionId);
+    const entry = branch === undefined ? undefined : this.entries.get(keyOf(branch));
+    if (entry === undefined) return this.note(sessionId, "Reading the pull request…", this.now());
+    if (entry.error !== undefined) return this.note(sessionId, entry.error, entry.at);
+    return stagingChip({
+      sessionId,
+      state: this.stateOf(entry),
+      pr: entry.pr,
+      healthSha: entry.healthSha,
+      checkedAt: entry.at,
+    });
+  }
+
+  async refresh(next: Row[]): Promise<void> {
+    this.rows = next;
+    await Promise.all(
+      next.map(async (row) => {
+        const branch = await git.branchName(row.cwd, row.machine).catch(() => null);
+        this.branches.set(row.id, branch);
+        if (this.due(this.entries.get(keyOf(branch)))) {
+          await this.load(branch, row.cwd, row.machine);
+        }
+      }),
+    );
+    // A branch no session is on any more is forgotten.
+    const wanted = new Set(next.map((row) => keyOf(this.branches.get(row.id) ?? null)));
+    for (const key of [...this.entries.keys()]) if (!wanted.has(key)) this.entries.delete(key);
+    if (!this.stopped) this.deps.onChange();
+    this.schedule();
+  }
+
+  owns(key: string): boolean {
+    return isStagingKey(key);
+  }
+
+  async action(key: string, actionId: string): Promise<string | undefined> {
+    const sessionId = sessionOfStagingKey(key);
+    const branch = this.branches.get(sessionId);
+    const row = this.rows.find((one) => one.id === sessionId);
+    const entry = branch === undefined ? undefined : this.entries.get(keyOf(branch));
+    if (branch === undefined || row === undefined || entry === undefined) {
+      throw new Error("The pull request has not been read yet.");
+    }
+    if (actionId === OPEN_PR) return this.openPr(entry);
+    if (actionId !== START && actionId !== STOP) throw new Error(`Nothing to do for ${actionId}`);
+    if (branch === null) throw new Error("There is no open PR for this branch.");
+    return this.toggle(branch, row, entry, actionId === START);
+  }
+
+  private async openPr(entry: Entry): Promise<string> {
+    if (entry.pr === null) throw new Error("There is no open PR for this branch.");
+    const opened = await openUrl(this.deps.api, entry.pr.url);
+    return opened ? `Opened ${entry.pr.url}` : `Could not open ${entry.pr.url}`;
+  }
+
+  /** Add or remove the label on the PR as it is now (not as the chip last saw it), and show the transition at once. */
+  private async toggle(branch: string, row: Row, entry: Entry, starting: boolean): Promise<string> {
+    const { repo, api } = this.deps;
+    const pr = await findPr(repo, branch, row.cwd, row.machine);
+    if (pr === null) throw new Error(`No open PR for ${branch}.`);
+    if (pr.fork) throw new Error(`PR #${pr.number} comes from a fork: it cannot get staging.`);
+    if (pr.labeled === starting) {
+      this.entries.set(keyOf(branch), { ...entry, pr, at: this.now(), error: undefined });
+      this.deps.onChange();
+      return `PR #${pr.number} already ${starting ? "has" : "lacks"} the label "${LABEL}".`;
+    }
+    const flag = starting ? "--add-label" : "--remove-label";
+    const args = [String(pr.number), repo, flag, LABEL];
+    const ran = await git.shell(row.cwd, EDIT_SCRIPT, args, row.machine);
+    // gh's whole message names the cause (not logged in, no permission).
+    if (ran.code !== 0) {
+      throw new Error(ran.err.trim() || ran.out.trim() || `gh exited ${ran.code}`);
+    }
+    // The next read, in 30 s, says how far it is.
+    this.entries.set(keyOf(branch), {
+      ...entry,
+      pr: { ...pr, labeled: starting },
+      at: this.now(),
+      error: undefined,
+      removing: !starting,
+    });
+    api.log("staging_toggled", { pr: pr.number, label: starting ? "added" : "removed" });
+    this.deps.onChange();
+    this.schedule();
+    return starting
+      ? `Added the label "${LABEL}" to PR #${pr.number}. ${stagingUrl(pr.number)} comes up about 4 min after the image is built.`
+      : `Removed the label "${LABEL}" from PR #${pr.number}. The environment is being deleted.`;
+  }
+
+  item(key: string): LaunchItem {
+    const decoration = this.chip(sessionOfStagingKey(key));
+    return {
+      title: decoration.label === "Staging" ? "Staging" : `Staging · ${decoration.label}`,
+      ...(decoration.url === undefined ? {} : { url: decoration.url }),
+      markdown: decoration.details.join("\n\n"),
+    };
+  }
+
+  dispose(): void {
+    this.stopped = true;
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+}
+
+export const createStaging = (deps: StagingDeps): Staging => new Reader(deps);
+
+/**
+ * The sessions' PRs, read again where due; a failure is logged and the chips
+ * keep what was last seen. The deploy poll starts it and does not wait for it:
+ * GitHub being slow or down never holds the poll up.
+ */
+export async function refreshSessions(
+  staging: Staging,
+  api: ExtensionApi,
+  ids: { id: string; cwd: string }[],
+): Promise<void> {
+  const sessions = api.sessions();
+  const rows = ids.map(({ id, cwd }) => ({
+    id,
+    cwd,
+    machine: sessions.find((one) => one.id === id)?.machine ?? null,
+  }));
+  try {
+    await staging.refresh(rows);
+  } catch (caught) {
+    api.log("staging_refresh_failed", {
+      message: caught instanceof Error ? caught.message : String(caught),
+    });
+  }
+}

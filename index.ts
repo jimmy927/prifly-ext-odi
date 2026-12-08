@@ -52,6 +52,7 @@ import { drain, queueDir, type Snooze } from "./queue";
 import { watchCheckout } from "./ref-watch";
 import { nudgeReleaseNotes } from "./release-note";
 import { usePreviewMachine } from "./release-note-preview";
+import { createStaging, refreshSessions, type Staging } from "./staging-io";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
@@ -88,6 +89,7 @@ type World = {
   unwatchBranches: () => void;
   /** The support-ticket launcher and the tickets on banners. */
   support: Support;
+  staging: Staging;
 };
 
 let world: World | null = null;
@@ -107,6 +109,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     watchedMachine: null,
     unwatchBranches: () => undefined,
     support: await loadSupport(api, odiBase(config), () => show(current)),
+    staging: createStaging({ api, repo: config.repo, onChange: () => show(current) }),
   };
   world = current;
   git.useHost(api);
@@ -123,6 +126,7 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     clearInterval(timer);
     watcher.close();
     current.unwatchBranches();
+    current.staging.dispose();
     git.useHost(null);
     world = null;
   };
@@ -168,6 +172,7 @@ async function tick(at: World): Promise<void> {
     await nudgeReleaseNotes(at, snapshot.groups, repoDir, repoMachine);
     prune(at);
     show(at);
+    void refreshSessions(at.staging, at.api, snapshot.sessions);
   } catch (caught) {
     // Prod unreachable, a failed fetch, a commit this checkout lacks: said in
     // the panel and the log, and tried again on the next tick.
@@ -291,6 +296,7 @@ function show(at: World): void {
         uncommitted: row.uncommitted,
         standingMessage: at.state.wakeMessage !== null,
       }),
+      at.staging.chip(row.id),
     ];
   }
   const total: Decoration = {
@@ -325,6 +331,7 @@ export async function action(
   picked?: ActionPicked,
 ): Promise<string | undefined> {
   const at = here();
+  if (at.staging.owns(key)) return at.staging.action(key, actionId);
   // A ticket's menu, on its chip or on its card on the board.
   if (isSupportChip(key) || actionId.startsWith("status:") || isLinkAction(actionId))
     return supportAction(at.support, key, actionId, picked);
@@ -481,6 +488,7 @@ export function choices(_launchId: string, query: string): Promise<LaunchChoice[
 /** A click on any of this extension's chips lands here, the deploy chip's too: only a ticket's key is a ticket. */
 export function open(_launchId: string, key: string): Promise<LaunchItem> {
   const at = here();
+  if (at.staging.owns(key)) return Promise.resolve(at.staging.item(key));
   if (!key.startsWith("deploy:")) return supportOpen(at.support, key);
   const snapshot = at.snapshot;
   const row = snapshot?.sessions.find((session) => session.id === sessionOfKey(key));
