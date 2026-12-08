@@ -59,13 +59,14 @@ describe("activate", () => {
     // A snooze whose commit is live and whose wake message cannot be delivered: wake() throws.
     const snooze = { sessionId: "s1", sha: SHA, message: "m", delayMs: 0 };
     await Bun.write(join(api.folder, "state.json"), JSON.stringify({ snoozes: [snooze] }));
-    const shown: Record<string, { label: string }[]>[] = [];
+    const shown: Record<string, { label: string; details: string[] }[]>[] = [];
     Object.assign(api, {
       sessions: () => [{ id: "s1", title: "s1", cwd: api.folder, state: "idle" }],
       prompt: async () => {
         throw new Error("no prompt");
       },
-      show: (bySession: Record<string, { label: string }[]>) => void shown.push(bySession),
+      show: (bySession: Record<string, { label: string; details: string[] }[]>) =>
+        void shown.push(bySession),
       flag: () => undefined,
       snooze: () => undefined,
       snoozeOptions: () => undefined,
@@ -75,8 +76,11 @@ describe("activate", () => {
     stop();
     globalThis.fetch = realFetch;
     expect(logged.some(([event]) => event === "poll_failed")).toBe(true);
-    const labels = shown.flatMap((one) => (one["s1"] ?? []).map((chip) => chip.label));
-    expect(labels).toContain("Staging");
+    const staging = shown.flatMap((one) =>
+      (one["s1"] ?? []).filter((chip) => chip.label === "Staging"),
+    );
+    // A finished read (gh answered no PR), not the "Reading the pull request…" placeholder.
+    expect(staging.some((chip) => chip.details[0]?.startsWith("Open a PR first"))).toBe(true);
   });
 
   test("still activates when git fails", async () => {

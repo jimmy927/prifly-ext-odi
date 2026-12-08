@@ -263,6 +263,10 @@ class Reader implements Staging {
     // A branch no session is on any more is forgotten.
     const wanted = new Set(next.map((row) => keyOf(this.branches.get(row.id) ?? null)));
     for (const key of [...this.entries.keys()]) if (!wanted.has(key)) this.entries.delete(key);
+    for (const key of [...this.toggles.keys()]) if (!wanted.has(key)) this.toggles.delete(key);
+    const ids = new Set(next.map((row) => row.id));
+    for (const id of [...this.branchErrors.keys()]) if (!ids.has(id)) this.branchErrors.delete(id);
+    for (const id of [...this.branches.keys()]) if (!ids.has(id)) this.branches.delete(id);
     if (!this.stopped) this.deps.onChange();
     this.schedule();
   }
