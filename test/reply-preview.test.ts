@@ -239,6 +239,14 @@ describe("the correction card uses correction-preview", () => {
     expect(specs[0]?.summary).not.toContain("Fallback");
   });
 
+  test("the preview request carries the reason, update included", async () => {
+    const calls = odi(ok(TABLE_HTML));
+    const { api } = confirmCard();
+    await tool(api).call({ ...args, reason: "update" }, ctx());
+    const preview = calls.find((call) => call.url.endsWith("/correction-preview/"));
+    expect((preview?.body as FormData | undefined)?.get("reason")).toBe("update");
+  });
+
   test("a failed preview falls back, with the error on the card", async () => {
     odi(() => new Response("nope", { status: 400 }));
     const { api, specs } = confirmCard();

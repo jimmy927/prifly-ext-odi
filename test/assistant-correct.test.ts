@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AssistantChat } from "../assistant-api";
+import { type AssistantChat, REASONS, replyBody } from "../assistant-api";
 import { assistantTools, type ConfirmCardApi } from "../assistant-correct";
 import type { ConfirmSpec, ExtensionToolContext } from "../prifly-api";
 
@@ -315,5 +315,57 @@ describe("odi_assistant_correct on an older prifly", () => {
     const sent = await tool({}, "odi_assistant_correct").call(args, ctx({ row: 0, amount: null }));
     expect(sent).toContain("support ticket #77");
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+  });
+});
+
+describe("reason update", () => {
+  const update = { ...args, reason: "update", text: "Du kan nu exportera till Excel." };
+
+  test("the schema offers it", () => {
+    const schema = tool(cardApi((c) => c).api, "odi_assistant_correct").inputSchema as {
+      properties: { reason: { enum: string[] } };
+    };
+    expect(schema.properties.reason.enum).toContain("update");
+    expect(REASONS).toContain("update");
+  });
+
+  test("replyBody leads in with the update line, the old line otherwise", () => {
+    const answer = sampleChat().messages[1];
+    if (answer === undefined) throw new Error("no answer");
+    const news = replyBody(answer, "update", "Nytt.");
+    expect(news).toBe(
+      "Ask Artemis answered a question of yours on 12 Nov 2026. Artemis has changed since, so here is an update to that answer:\n\nNytt.",
+    );
+    expect(news).not.toContain("not right");
+    expect(replyBody(answer, "wrong_facts", "Rätt.")).toBe(
+      "We reviewed an answer Ask Artemis gave you on 12 Nov 2026 and it was not right. Here is the corrected answer:\n\nRätt.",
+    );
+  });
+
+  test("the card says update, and Confirm posts reason=update as JSON", async () => {
+    const calls = fakeOdi();
+    const { api, specs } = cardApi((content) => content);
+    const result = await tool(api, "odi_assistant_correct").call(update, ctx(null));
+    expect(specs[0]?.contentLabel).toBe("Update to the answer");
+    expect(specs[0]?.summary).not.toContain("corrected");
+    expect(specs[0]?.previews?.[0]?.html).toContain("here is an update to that answer:");
+    expect(specs[0]?.previews?.[0]?.html).not.toContain("not right");
+    const post = calls.find((call) => call.method === "POST");
+    expect(JSON.parse(String(post?.body))).toMatchObject({ reason: "update" });
+    expect(result).toContain("the update was sent");
+  });
+
+  test("with pictures the multipart body carries reason=update", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "update-pictures-"));
+    const picture = join(dir, "new.png");
+    writeFileSync(picture, new Uint8Array([137, 80, 78, 71]));
+    const calls = fakeOdi();
+    const { api } = cardApi((content) => content);
+    await tool(api, "odi_assistant_correct").call(
+      { ...update, pictures: [{ path: picture }] },
+      ctx(null),
+    );
+    const post = calls.find((call) => call.method === "POST");
+    expect((post?.body as FormData | undefined)?.get("reason")).toBe("update");
   });
 });

@@ -54,7 +54,7 @@ async function proposalOf(args: Record<string, unknown>): Promise<Proposal> {
     throw new Error(`reason is one of ${REASONS.join(", ")}.`);
   const text = args["text"];
   if (typeof text !== "string" || text.trim() === "")
-    throw new Error("text is the corrected answer, and is required.");
+    throw new Error("text is the correction or update for the customer, and is required.");
   const html = checkNoHtml(text);
   if (html !== null) throw new Error(html);
   const chat = chatOf(args);
@@ -93,10 +93,11 @@ function block(label: string, html: string, style: string): string {
 export function correctionHtml(
   question: string,
   original: AssistantMessage,
+  reason: Reason,
   text: string,
   pictures: ReplyPicture[] = [],
 ): string {
-  const reply = replyHtml(replyBody(original, text), pictures, dataSource);
+  const reply = replyHtml(replyBody(original, reason, text), pictures, dataSource);
   return `<div style="font:14px/1.5 sans-serif;color:#222">${[
     block("The customer asked", escapeHtml(question), "background:#f1f3f5"),
     block(
@@ -132,6 +133,7 @@ async function shownCorrection(
       auth,
       proposal.chat,
       proposal.message,
+      proposal.reason,
       proposal.text,
       proposal.pictures,
     );
@@ -141,6 +143,7 @@ async function shownCorrection(
       html: correctionHtml(
         questionOf(about.messages, answer),
         answer,
+        proposal.reason,
         proposal.text,
         proposal.pictures,
       ),
@@ -158,17 +161,18 @@ function spec(card: Card): {
   previews: { label: string; html: string }[];
 } {
   const { about, answer, proposal, auth, shown } = card;
-  const summary = `Send ${about.user_name} a corrected answer as a staff reply: they are emailed and see it in the support bubble. The original answer stays as it is.`;
+  const news = proposal.reason === "update";
+  const summary = `Send ${about.user_name} ${news ? "an update to the answer" : "a corrected answer"} as a staff reply: they are emailed and see it in the support bubble. The original answer stays as it is.`;
   const question = questionOf(about.messages, answer);
   const ticket =
     about.ticket_id === null
       ? "A new support ticket is opened for the chat."
       : `Support ticket: ${ticketUrl(auth.base, about.ticket_id)}`;
   return {
-    title: `Correct an Ask Artemis answer for ${about.user_name}`,
+    title: `${news ? "Update" : "Correct"} an Ask Artemis answer for ${about.user_name}`,
     summary: shown.notice === null ? summary : `${summary}\n\n${shown.notice}`,
     content: proposal.text,
-    contentLabel: "Corrected answer",
+    contentLabel: news ? "Update to the answer" : "Corrected answer",
     details: [
       ...(shown.notice === null ? [] : [shown.notice, ""]),
       `Chat ${about.id}, answer message ${answer.id}`,
@@ -194,6 +198,7 @@ async function ask(
 ): Promise<string | null> {
   const features = api.features ?? [];
   const shown = spec(card);
+  const news = card.proposal.reason === "update";
   // No alternatives are passed, so an object answer cannot come; it counts as no.
   if (api.confirmEdit !== undefined && features.includes("confirm-edit")) {
     const edited = await api.confirmEdit(shown);
@@ -202,8 +207,8 @@ async function ask(
   if (api.confirm !== undefined && features.includes("confirm"))
     return (await api.confirm(shown)) === true ? shown.content : null;
   const picked = await ctx.pick({
-    title: `Send ${card.about.user_name} this corrected answer as a staff reply? They are emailed at once.`,
-    columns: ["Reason", "Original answer", "Corrected answer", "Pictures"],
+    title: `Send ${card.about.user_name} this ${news ? "update to the answer" : "corrected answer"} as a staff reply? They are emailed at once.`,
+    columns: ["Reason", "Original answer", news ? "Update" : "Corrected answer", "Pictures"],
     rows: [
       [
         REASON_NAMES[card.proposal.reason],
@@ -212,7 +217,7 @@ async function ask(
         card.proposal.pictures.map((p) => p.name).join(", ") || "none",
       ],
     ],
-    action: "Send correction",
+    action: news ? "Send update" : "Send correction",
   });
   return picked === null ? null : shown.content;
 }
@@ -231,7 +236,7 @@ async function correctTool(
   const confirmed = await ask(api, ctx, { about, answer, proposal, auth, shown });
   if (confirmed === null) return "Not done: you cancelled. Nothing was sent.";
   if (confirmed.trim() === "")
-    throw new Error("Not done: the reader emptied the corrected answer. Nothing was sent.");
+    throw new Error("Not done: the reader emptied the text. Nothing was sent.");
   const problem = checkNoHtml(confirmed) ?? checkPictureLines(confirmed, proposal.pictures.length);
   if (problem !== null)
     throw new Error(
@@ -243,7 +248,7 @@ async function correctTool(
     confirmed === proposal.text
       ? ""
       : `\nThe reader edited the text first; the final text was:\n${confirmed}`;
-  return `The reader confirmed: the correction was sent to ${about.user_name} as a staff reply on support ticket #${stored.ticket_id} (${ticketUrl(auth.base, stored.ticket_id)}). They were emailed and see it in the support bubble; the original answer is unchanged.${edited}`;
+  return `The reader confirmed: the ${reason === "update" ? "update" : "correction"} was sent to ${about.user_name} as a staff reply on support ticket #${stored.ticket_id} (${ticketUrl(auth.base, stored.ticket_id)}). They were emailed and see it in the support bubble; the original answer is unchanged.${edited}`;
 }
 
 /** The two tools; `creds` gives the sign-in's access token at each call. */
@@ -266,7 +271,7 @@ export function assistantTools(api: ConfirmCardApi, creds: () => Promise<Creds>)
     {
       name: "odi_assistant_correct",
       description:
-        "Correct a bad Ask Artemis answer for the customer. The correction is an additional staff reply, never an edit of the answer: ODI sends it on the chat's support ticket (opening one if the chat has none), so the customer is emailed. The reader sees the question, the original answer, the reason and the correction on a card, may edit the correction, and it is sent only on Confirm. Screenshots go in `pictures`: a line reading exactly [picture N] in the text places the Nth (1-based), pictures no line names follow the text, and the card shows them in place. One correction per answer. Read the chat with odi_assistant_chat first.",
+        "Follow up on an Ask Artemis answer for the customer, in one of two ways. An answer that was wrong when it was given is a correction (reason wrong_facts, contradicts_analysis, unusable_advice or other). Something that changed after the answer (a new feature, a fix, a changed setting) is news, not a correction: reason `update`, and the text must never say or imply the answer was wrong and must not apologise; say what is new and how to use it. When the chat already has a support ticket, a plain reply there with odi_support_suggest is the other way to bring news. Either way it is an additional staff reply, never an edit of the answer: ODI sends it on the chat's support ticket (opening one if the chat has none), so the customer is emailed. The reader sees the question, the original answer, the reason and your text on a card, may edit it, and it is sent only on Confirm. Screenshots go in `pictures`: a line reading exactly [picture N] in the text places the Nth (1-based), pictures no line names follow the text, and the card shows them in place. One correction or update per answer. Read the chat with odi_assistant_chat first.",
       inputSchema: {
         type: "object",
         properties: {
@@ -275,7 +280,7 @@ export function assistantTools(api: ConfirmCardApi, creds: () => Promise<Creds>)
           reason: { type: "string", enum: [...REASONS] },
           text: {
             type: "string",
-            description: `The corrected answer, in the customer's language. ${REPLY_FORMAT}`,
+            description: `For a correction, the corrected answer; for reason update, what is new and how to use it, never saying or implying the answer was wrong and without an apology. In the customer's language. ${REPLY_FORMAT}`,
           },
           pictures: PICTURES_SCHEMA,
         },

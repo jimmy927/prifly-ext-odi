@@ -44,13 +44,20 @@ export type AssistantChat = {
   messages: AssistantMessage[];
 };
 
-export const REASONS = ["wrong_facts", "contradicts_analysis", "unusable_advice", "other"] as const;
+export const REASONS = [
+  "wrong_facts",
+  "contradicts_analysis",
+  "unusable_advice",
+  "update",
+  "other",
+] as const;
 export type Reason = (typeof REASONS)[number];
 
 export const REASON_NAMES: Record<Reason, string> = {
   wrong_facts: "Wrong facts",
   contradicts_analysis: "Contradicts the analysis",
   unusable_advice: "Advice that cannot be used",
+  update: "Update: right when given, Artemis changed since",
   other: "Other",
 };
 
@@ -115,13 +122,14 @@ export async function previewCorrection(
   creds: Creds,
   id: string,
   message: number,
+  reason: Reason,
   text: string,
   pictures: ReplyPicture[],
 ): Promise<EmailPreview> {
   const route = `${chatPath(id)}correction-preview/`;
   const response = await call(creds, route, {
     method: "POST",
-    body: previewForm({ message: String(message), text }, pictures),
+    body: previewForm({ message: String(message), reason, text }, pictures),
   });
   return await readPreview(response, route);
 }
@@ -136,9 +144,10 @@ export function questionOf(messages: AssistantMessage[], answer: AssistantMessag
  * The staff reply the customer gets, as ODI writes it
  * (`core/logic/assistant/correction.py`, `reply_body`): a fixed English
  * lead-in naming the day of the original answer, in Stockholm time, then the
- * corrected text.
+ * text. The lead-in says the answer was not right, except for reason `update`
+ * (it was right when given; Artemis has changed since), which gets its own.
  */
-export function replyBody(answer: AssistantMessage, text: string): string {
+export function replyBody(answer: AssistantMessage, reason: Reason, text: string): string {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Stockholm",
     day: "numeric",
@@ -147,7 +156,11 @@ export function replyBody(answer: AssistantMessage, text: string): string {
   }).formatToParts(new Date(answer.created));
   const part = (type: string): string => parts.find((p) => p.type === type)?.value ?? "";
   const date = `${part("day")} ${part("month")} ${part("year")}`;
-  return `We reviewed an answer Ask Artemis gave you on ${date} and it was not right. Here is the corrected answer:\n\n${text}`;
+  const leadIn =
+    reason === "update"
+      ? `Ask Artemis answered a question of yours on ${date}. Artemis has changed since, so here is an update to that answer:`
+      : `We reviewed an answer Ask Artemis gave you on ${date} and it was not right. Here is the corrected answer:`;
+  return `${leadIn}\n\n${text}`;
 }
 
 function quote(text: string): string {
