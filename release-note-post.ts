@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { commonDir, topLevel } from "./git";
 import type { ExtensionApi } from "./prifly-api";
+import { configuredWslMachine } from "./release-note-preview";
 
 export const TOKEN_SETTING = "releaseNotesToken";
 export const TOKEN_ENV = "ODI_RELEASE_NOTES_TOKEN";
@@ -103,6 +104,19 @@ export const folderName = (folder: string): string =>
     .split(/[\\/]/)
     .pop() ?? folder;
 
+/**
+ * A WSL session's checkout is a posix path, and the host may report no machine for it. On a Windows
+ * host that checkout is in the configured WSL distro, not on this host. Anything else is as given.
+ */
+export function resolveMachine(
+  at: { cwd: string; machine: string | null },
+  platform: string,
+): string | null {
+  if (at.machine === null && platform === "win32" && at.cwd.startsWith("/"))
+    return configuredWslMachine();
+  return at.machine;
+}
+
 export type Ran =
   | { started: true; shown: string; code: number; output: string }
   /** `why` finishes "Not ...: " sentences, already scrubbed. */
@@ -177,6 +191,7 @@ export async function runManage(
   args: string[],
   platform: string,
 ): Promise<Ran> {
+  at = { cwd: at.cwd, machine: resolveMachine(at, platform) };
   // The session may sit in a subfolder (frontend/, core/logic/): manage.py and the venv are at the checkout's top.
   const root = (await topLevel(at.cwd, at.machine).catch(() => null)) ?? at.cwd;
   at = { cwd: root, machine: at.machine };

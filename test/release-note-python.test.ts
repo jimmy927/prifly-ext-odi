@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { setRunner } from "../git";
-import { postNote } from "../release-note-post";
+import { postNote, resolveMachine } from "../release-note-post";
+import { usePreviewMachine } from "../release-note-preview";
 import { fakeSpawn, TOKEN } from "./note-token";
 
 afterEach(() => setRunner(null));
@@ -49,6 +50,46 @@ describe("which python runs it", () => {
       "--exec",
       `${MAIN}/.venv/bin/python`,
     ]);
+  });
+
+  test("a WSL checkout the host reports without a machine goes through the configured distro", async () => {
+    commonIs(`${MAIN}/.git`);
+    usePreviewMachine("wsl-Debian");
+    try {
+      const spawn = fakeSpawn(undefined, undefined, [`${WT}/.venv/bin/python`]);
+      const probes: string[][] = [];
+      const wrapped: typeof spawn.spawn = (cmd, options) => {
+        if (cmd.includes("test")) probes.push(cmd);
+        return spawn.spawn(cmd, options);
+      };
+      const text = await postNote(wrapped, TOKEN, target(null), "win32");
+      expect(probes).toEqual([
+        ["wsl.exe", "-d", "Debian", "--exec", "test", "-x", `${WT}/.venv/bin/python`],
+        ["wsl.exe", "-d", "Debian", "--exec", "test", "-x", `${MAIN}/.venv/bin/python`],
+      ]);
+      expect(spawn.calls[0]?.cmd).toEqual([
+        "wsl.exe",
+        "-d",
+        "Debian",
+        "--cd",
+        WT,
+        "--exec",
+        `${MAIN}/.venv/bin/python`,
+        "manage.py",
+        "post_release_note",
+        "/n",
+      ]);
+      expect(spawn.calls[0]?.env["WSLENV"]).toContain("ODI_RELEASE_NOTES_TOKEN");
+      expect(text).toContain("Posted as a draft");
+    } finally {
+      usePreviewMachine(undefined);
+    }
+  });
+
+  test("a Windows path with no machine stays on this host", async () => {
+    expect(resolveMachine({ cwd: "C:\\src\\odi", machine: null }, "win32")).toBeNull();
+    expect(resolveMachine({ cwd: "/home/x/odi", machine: null }, "linux")).toBeNull();
+    expect(resolveMachine({ cwd: "/home/x/odi", machine: "wsl-A" }, "win32")).toBe("wsl-A");
   });
 
   test("neither: refused with a plain message, nothing spawned, no bare python", async () => {

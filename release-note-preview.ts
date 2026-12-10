@@ -90,12 +90,16 @@ const DOCKER_SCRIPT = [
 /** A pull can be slow, and the first render of an image fills its node_modules volume (about 2.5 minutes). */
 const DOCKER_TIMEOUT_MS = 600_000;
 
-let previewMachine = "wsl-ubuntu-20.04";
+const DEFAULT_PREVIEW_MACHINE = "wsl-ubuntu-20.04";
+let previewMachine = DEFAULT_PREVIEW_MACHINE;
 
 /** The machine (a WSL distro) whose docker renders a Windows checkout's previews; config `previewMachine`. */
 export function usePreviewMachine(machine: string | undefined): void {
-  previewMachine = machine ?? "wsl-ubuntu-20.04";
+  previewMachine = machine ?? DEFAULT_PREVIEW_MACHINE;
 }
+
+/** The configured WSL machine: also where a posix checkout the host left without a machine lives. */
+export const configuredWslMachine = (): string => previewMachine;
 
 /** A Windows drive path as the WSL distro sees it: C:\x\y becomes /mnt/c/x/y. */
 export function wslPath(path: string): string {
