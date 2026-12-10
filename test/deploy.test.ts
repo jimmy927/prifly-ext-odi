@@ -39,7 +39,7 @@ describe("deployState", () => {
   test("in prod is live", () => expect(deployState(true, true, true)).toBe("live"));
   test("no commits of its own is never live or on master", () => {
     expect(deployState(true, true, false)).toBe("no-commits");
-    expect(deployState(true, false, false)).toBe("no-commits");
+    expect(deployState(false, false, false)).toBe("no-commits");
   });
 });
 
@@ -103,6 +103,28 @@ describe("deployChip", () => {
     expect(chip.label).toBe("Uncommitted changes");
     expect(chip.details?.[0]).toBe("Last commit aaaaaaaa: On master · waiting for deploy");
     expect(chip.details).toContain("9 undeployed commits on master");
+  });
+});
+
+describe("no own commits, HEAD on master but not in prod", () => {
+  const input = {
+    sessionId: "s1",
+    sha: "a".repeat(40),
+    subject: "landed",
+    prodSha: "b".repeat(40),
+    undeployed: 3,
+    liveSince: undefined,
+    compareUrl: "u",
+    uncommitted: false,
+  } as const;
+  test("is waiting, not no-commits", () => expect(deployState(true, false, false)).toBe("waiting"));
+  test("shows the warning chip with the snooze enabled", () => {
+    const state = deployState(true, false, false);
+    const chip = deployChip({ ...input, state });
+    expect(chip.label).toBe("On master · waiting for deploy");
+    expect(chip.tone).toBe("warning");
+    expect(chip.actions?.find((a) => a.id === "snooze")?.disabled).toBe(false);
+    expect(snoozeOption(state, false, input.sha).enabled).toBe(true);
   });
 });
 

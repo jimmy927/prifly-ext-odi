@@ -101,14 +101,17 @@ export function wakingLabel(sha: string, since: number, wakeAt: number): string 
 export type DeployState = "no-commits" | "unmerged" | "waiting" | "live";
 
 /**
- * "No commits yet" while HEAD is still where the branch left master, whatever
- * prod holds; "Not merged" until the commit is on origin/master, then waiting
- * until prod's commit contains it.
+ * The chip never looks settled while HEAD holds changes prod is not running:
+ * "Live" once prod contains HEAD; "waiting" once HEAD is on origin/master but
+ * not in prod, with or without commits of its own (a landed branch sits at
+ * master's tip with none); "Not merged" while HEAD is on neither and the branch
+ * has commits of its own. "No commits yet" only where nothing is pending: no
+ * commits of its own and HEAD already in prod (or on no master at all).
  */
 export function deployState(onMaster: boolean, inProd: boolean, ownCommits: boolean): DeployState {
-  if (!ownCommits) return "no-commits";
-  if (!onMaster && !inProd) return "unmerged";
-  return inProd ? "live" : "waiting";
+  if (inProd) return ownCommits ? "live" : "no-commits";
+  if (onMaster) return "waiting";
+  return ownCommits ? "unmerged" : "no-commits";
 }
 
 /**
