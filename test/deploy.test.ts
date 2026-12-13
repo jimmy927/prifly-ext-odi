@@ -3,18 +3,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CUSTOM,
   cetDateTime,
   cetTime,
   DEFAULT_MESSAGE,
-  DELAYS,
-  delayByAction,
-  delayByEntry,
   deployChip,
   deployState,
-  entryLabel,
   fillMessage,
-  NO_DELAY,
   parseWait,
   sawDeploy,
   snoozeLabel,
@@ -293,21 +287,6 @@ test("parseSnooze keeps the delay and when it wakes", () =>
 
 describe("delays after the deploy", () => {
   const sha = "83b9e407aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-  test("the manifest's Snooze entries are the delays, in order, with their words", async () => {
-    const manifest = await Bun.file(join(import.meta.dir, "..", "prifly-extension.json")).json();
-    expect(
-      manifest.snooze.map((entry: { id: string; label: string }) => [entry.id, entry.label]),
-    ).toEqual([
-      ...DELAYS.map((delay) => [delay.entry, entryLabel(delay)]),
-      [CUSTOM.entry, "Custom delay after deploy…"],
-    ]);
-  });
-  test("each is found by its entry and its chip action", () => {
-    expect(delayByEntry("deployed-1h")?.ms).toBe(3_600_000);
-    expect(delayByAction("snooze-5m")?.ms).toBe(300_000);
-    expect(delayByAction("snooze")).toBe(NO_DELAY);
-    expect(delayByEntry(CUSTOM.entry)).toBeUndefined();
-  });
   test("a typed wait: bare days, or with a unit", () => {
     expect(parseWait("3")).toBe(3 * 86_400_000);
     expect(parseWait(" 1.5 ")).toBe(36 * 3_600_000);
@@ -363,11 +342,10 @@ describe("delays after the deploy", () => {
     expect(snoozes.map((a) => a.label)).toEqual([
       "Snooze until deployed",
       "Snooze until 5 min after deploy",
-      "Snooze until 1 h after deploy",
-      "Snooze until 1 day after deploy",
       "Snooze until a custom delay after deploy…",
     ]);
     expect(snoozes.every((a) => a.disabled)).toBe(true);
+    expect(chip.actions?.some((a) => "eachTime" in a)).toBe(false);
   });
 });
 
@@ -456,7 +434,7 @@ test("the chip offers Change wake message only while a standing message is saved
       uncommitted: false,
       standingMessage,
     }).actions?.map((a) => a.id);
-  const snoozes = ["snooze", "snooze-5m", "snooze-1h", "snooze-1d", "snooze-custom"];
+  const snoozes = ["snooze", "snooze-after", "snooze-custom"];
   expect(ids(false)).toEqual([...snoozes, "log"]);
   expect(ids(true)).toEqual([...snoozes, "wake-message", "log"]);
 });

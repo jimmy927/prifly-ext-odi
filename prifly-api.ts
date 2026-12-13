@@ -66,6 +66,13 @@ export type DecorationAction = {
    * Cancelling the picker calls nothing.
    */
   pick?: "session" | undefined;
+  /**
+   * The action is drawn once per period in the reader's Snooze times, this
+   * its words with `{time}` in them ("Snooze until {time} after deploy"); the
+   * action handler gets `<id>:<period>`, as in "after:5m". Only where
+   * `api.features` includes "each-time": an older prifly refuses the item.
+   */
+  eachTime?: string | undefined;
 };
 
 /** What the reader picked for an action with `pick` set; see `DecorationAction.pick`. */

@@ -18,10 +18,10 @@ import { queueAll } from "./ask-snooze";
 import {
   CUSTOM,
   cetDateTime,
-  DELAYS,
   delayByAction,
   delayByEntry,
   deployChip,
+  ENTRY_IDS,
   fillMessage,
   parseWait,
   sessionOfKey,
@@ -295,6 +295,7 @@ function show(at: World): void {
         compareUrl: snapshot.compareUrl,
         uncommitted: row.uncommitted,
         standingMessage: at.state.wakeMessage !== null,
+        eachTime: at.api.features?.includes("each-time") === true,
       }),
       at.staging.chip(row.id),
     ];
@@ -318,9 +319,7 @@ function snoozeOptions(at: World, snapshot: Snapshot): Record<string, SnoozeOpti
   return Object.fromEntries(
     snapshot.sessions.map((row) => [
       row.id,
-      [...DELAYS.map((delay) => delay.entry), CUSTOM.entry].map((entry) =>
-        snoozeOption(row.state, snoozed.has(row.id), row.sha, entry),
-      ),
+      ENTRY_IDS.map((entry) => snoozeOption(row.state, snoozed.has(row.id), row.sha, entry)),
     ]),
   );
 }
@@ -346,7 +345,7 @@ export async function action(
   }
   const sessionId = sessionOfKey(key);
   const delayMs =
-    actionId === CUSTOM.action ? await askWait(at, sessionId) : delayByAction(actionId)?.ms;
+    actionId === CUSTOM.action ? await askWait(at, sessionId) : delayByAction(actionId);
   if (delayMs === null) return undefined;
   if (delayMs === undefined) throw new Error(`Nothing to do for ${actionId}`);
   return snoozeUntilDeployed(at, snapshot, sessionId, delayMs);
@@ -357,8 +356,7 @@ export async function snooze(entryId: string, sessionId: string): Promise<void> 
   const at = here();
   const snapshot = at.snapshot;
   if (snapshot === null) throw new Error("Prod has not been read yet.");
-  const delayMs =
-    entryId === CUSTOM.entry ? await askWait(at, sessionId) : delayByEntry(entryId)?.ms;
+  const delayMs = entryId === CUSTOM.entry ? await askWait(at, sessionId) : delayByEntry(entryId);
   if (delayMs === null) return;
   if (delayMs === undefined) throw new Error(`Nothing to do for ${entryId}`);
   await snoozeUntilDeployed(at, snapshot, sessionId, delayMs);

@@ -5,29 +5,29 @@
 
 import type { Decoration, DecorationAction, DialogNumber, SnoozeOption } from "./prifly-api";
 
-/**
- * How long after the deploy a snooze wakes the session: at once, or later,
- * since right after a deploy there is usually nothing to see yet. Each is an
- * entry in the session's Snooze submenu (the manifest's `snooze`, by `entry`)
- * and an item in the chip's menu (by `action`). `CUSTOM` asks how many days.
- */
-export type Delay = { ms: number; entry: string; action: string };
-
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-export const NO_DELAY: Delay = { ms: 0, entry: "deployed", action: "snooze" };
+/*
+ * How long after the deploy a snooze wakes the session: at once, or later,
+ * since right after a deploy there is usually nothing to see yet. Each choice
+ * is an entry in the session's Snooze submenu (the manifest's `snooze`, by
+ * `entry`) and an item in the chip's menu (by `action`).
+ */
+export const UNTIL_DEPLOYED = { entry: "deployed", action: "snooze" } as const;
 
-export const DELAYS: readonly Delay[] = [
-  NO_DELAY,
-  { ms: 5 * MINUTE, entry: "deployed-5m", action: "snooze-5m" },
-  { ms: HOUR, entry: "deployed-1h", action: "snooze-1h" },
-  { ms: DAY, entry: "deployed-1d", action: "snooze-1d" },
-];
+/**
+ * Drawn by prifly once per period in the reader's Snooze times (`eachTime`),
+ * which makes its ids `<id>:<period>`, as in "deployed-after:3h".
+ */
+export const AFTER_DEPLOY = { entry: "deployed-after", action: "snooze-after" } as const;
 
 /** The last entry: "Custom delay after deploy…", which asks for days, hours and minutes. */
 export const CUSTOM = { entry: "deployed-custom", action: "snooze-custom" } as const;
+
+/** The manifest's Snooze entries, in its order. */
+export const ENTRY_IDS = [UNTIL_DEPLOYED.entry, AFTER_DEPLOY.entry, CUSTOM.entry] as const;
 
 /** The custom delay's dialog fields, two days to start from; at most 60 days in all. */
 export const WAIT_FIELDS: DialogNumber[] = [
@@ -76,14 +76,24 @@ export function parseWait(text: string): number | null {
   return ms > 60 * DAY ? null : ms;
 }
 
-/** "Until deployed", "5 min after deploy": the Snooze submenu's words, as in the manifest. */
-export const entryLabel = (delay: Delay): string =>
-  delay.ms === 0 ? "Until deployed" : `${waitText(delay.ms)} after deploy`;
+/** The delay of an after-deploy id an older prifly passes bare, drawing "5 min after deploy". */
+const BARE_AFTER_MS = 5 * MINUTE;
 
-export const delayByEntry = (entry: string): Delay | undefined =>
-  DELAYS.find((delay) => delay.entry === entry);
-export const delayByAction = (action: string): Delay | undefined =>
-  DELAYS.find((delay) => delay.action === action);
+function delayOf(id: string, untilDeployed: string, after: string): number | undefined {
+  if (id === untilDeployed) return 0;
+  if (id === after) return BARE_AFTER_MS;
+  if (!id.startsWith(`${after}:`)) return undefined;
+  const period = id.slice(after.length + 1);
+  // prifly's periods are whole minutes, hours or days; a typed wait's other forms are not ids.
+  return /^\d+[mhd]$/.test(period) ? (parseWait(period) ?? undefined) : undefined;
+}
+
+/** A Snooze submenu entry's delay in ms; undefined for an id that is none. */
+export const delayByEntry = (entry: string): number | undefined =>
+  delayOf(entry, UNTIL_DEPLOYED.entry, AFTER_DEPLOY.entry);
+/** The same for a chip menu item's id. */
+export const delayByAction = (action: string): number | undefined =>
+  delayOf(action, UNTIL_DEPLOYED.action, AFTER_DEPLOY.action);
 
 /** "Until 83b9e407 is live", "Until 3 days after 83b9e407 is live". */
 export function snoozeLabel(sha: string, delayMs: number): string {
@@ -183,6 +193,8 @@ export type ChipInput = {
   uncommitted: boolean;
   /** A standing wake message is saved: the chip's menu can change it. */
   standingMessage?: boolean;
+  /** prifly draws an action's `eachTime` ("each-time"); an older one drops a chip that carries it. */
+  eachTime?: boolean;
 };
 
 export const chipKey = (sessionId: string): string => `deploy:${sessionId}`;
@@ -191,17 +203,20 @@ export function sessionOfKey(key: string): string {
   return key.slice("deploy:".length);
 }
 
-function actions(state: DeployState, standingMessage: boolean): DecorationAction[] {
+function actions(
+  state: DeployState,
+  standingMessage: boolean,
+  eachTime: boolean,
+): DecorationAction[] {
   const disabled = state === "live" || state === "no-commits";
   return [
-    ...DELAYS.map((delay) => ({
-      id: delay.action,
-      label:
-        delay.ms === 0
-          ? "Snooze until deployed"
-          : `Snooze until ${waitText(delay.ms)} after deploy`,
+    { id: UNTIL_DEPLOYED.action, label: "Snooze until deployed", disabled },
+    {
+      id: AFTER_DEPLOY.action,
+      label: `Snooze until ${waitText(BARE_AFTER_MS)} after deploy`,
+      ...(eachTime ? { eachTime: "Snooze until {time} after deploy" } : {}),
       disabled,
-    })),
+    },
     { id: CUSTOM.action, label: "Snooze until a custom delay after deploy…", disabled },
     ...(standingMessage ? [{ id: "wake-message", label: "Change wake message…" }] : []),
     { id: "log", label: "Open deploy log" },
@@ -214,7 +229,7 @@ export function deployChip(input: ChipInput): Decoration {
   const base = {
     key: chipKey(input.sessionId),
     icon: "cloud",
-    actions: actions(state, input.standingMessage === true),
+    actions: actions(state, input.standingMessage === true, input.eachTime === true),
     // Beside the branch and commit too: whether that commit is live is read there.
     gitRow: true,
   } as const;
@@ -257,7 +272,7 @@ export function snoozeOption(
   state: DeployState,
   snoozed: boolean,
   sha: string,
-  id = NO_DELAY.entry,
+  id: string = UNTIL_DEPLOYED.entry,
 ): SnoozeOption {
   if (snoozed) return { id, enabled: false, detail: "snoozed" };
   if (state === "waiting") return { id, enabled: true, detail: short(sha) };
