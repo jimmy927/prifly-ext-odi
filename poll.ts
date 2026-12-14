@@ -17,9 +17,12 @@ export type SessionDeploy = {
   id: string;
   title: string;
   cwd: string;
+  /** The branch's own commit the chip and a snooze are about (`git.ownWork`); HEAD when it has none. */
   sha: string;
   subject: string;
   state: DeployState;
+  /** The branch's own commits that prod lacks, newest first. */
+  pending: git.OwnCommit[];
   uncommitted: boolean;
 };
 
@@ -52,13 +55,14 @@ export function isOdiRemote(url: string | null, repo: string): boolean {
 const FOLDER_TTL = 60 * 60_000;
 
 type Folder = { url: string | null; common: string | null; at: number };
-/** A folder's deploy state and, while it waits for the deploy, the commits its branch made. */
-type Decided = { key: string; subject: string; state: DeployState; owned: string[] };
+/** A folder's deploy state, the commit it is about and its own commits still to be deployed. */
+type Decision = Pick<SessionDeploy, "sha" | "subject" | "state" | "pending">;
+type Decided = Decision & { key: string };
 
 /**
  * What a poll remembers so the next one only does what changed: each folder's
- * origin URL and git dir, and each folder's deploy decision (with its own
- * commits) under the commits it was made from.
+ * origin URL and git dir, and each folder's deploy decision under the commits
+ * it was made from.
  */
 export type PollCache = { folders: Map<string, Folder>; decided: Map<string, Decided> };
 
@@ -154,19 +158,21 @@ async function decide(
   previousProd: string | null,
   state: State,
   now: number,
-): Promise<{ subject: string; state: DeployState; owned: string[] }> {
-  const onMaster = await git.isAncestor(cwd, head, MASTER, machine);
-  const inProd = await git.isAncestor(cwd, head, prod, machine);
-  const fork = await git.forkPoint(cwd, MASTER, machine);
-  const decided = deployState(onMaster, inProd, head !== fork);
-  // Only a session waiting for the deploy heads a group of undeployed commits.
-  const owned = decided === "waiting" ? await git.ownCommits(cwd, head, fork, machine) : [];
-  if (decided === "live" && state.liveSince[head] === undefined) {
+): Promise<Decision> {
+  const own = await git.ownWork(cwd, head, prod, MASTER, machine);
+  const sha = own.sha ?? head;
+  const decided = deployState(own.sha !== null, !own.unmerged, own.pending.length === 0);
+  if (decided === "live" && state.liveSince[sha] === undefined) {
     const inPreviousProd =
-      previousProd !== null && (await git.isAncestor(cwd, head, previousProd, machine));
-    if (sawDeploy(previousProd, prod, inPreviousProd)) state.liveSince[head] = now;
+      previousProd !== null && (await git.isAncestor(cwd, sha, previousProd, machine));
+    if (sawDeploy(previousProd, prod, inPreviousProd)) state.liveSince[sha] = now;
   }
-  return { subject: await git.subject(cwd, head, machine), state: decided, owned };
+  return {
+    sha,
+    subject: await git.subject(cwd, sha, machine),
+    state: decided,
+    pending: own.pending,
+  };
 }
 
 export async function poll(
@@ -225,28 +231,26 @@ export async function poll(
     }),
   );
 
-  const rows: SessionDeploy[] = odi.map(({ session, head }) => {
+  const rows: SessionDeploy[] = odi.map(({ session }) => {
     const known = decided.get(session.cwd);
     if (known === undefined) throw new Error(`No decision for ${session.cwd}`);
     return {
       id: session.id,
       title: session.title,
       cwd: session.cwd,
-      sha: head,
+      sha: known.sha,
       subject: known.subject,
       state: known.state,
+      pending: known.pending,
       uncommitted: uncommitted.get(session.cwd) ?? false,
     };
   });
 
   const commits: Commit[] = await git.commitsBetween(repoDir, prod, MASTER, repo.machine);
+  // Only a session waiting for the deploy heads a group of undeployed commits.
   const owners: SessionOwn[] = rows
     .filter((row) => row.state === "waiting")
-    .map((row) => ({
-      id: row.id,
-      title: row.title,
-      owned: decided.get(row.cwd)?.owned ?? [],
-    }));
+    .map((row) => ({ id: row.id, title: row.title, owned: row.pending.map(({ sha }) => sha) }));
   return {
     repoDir,
     repoMachine: repo.machine,

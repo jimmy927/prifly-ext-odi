@@ -138,29 +138,176 @@ export async function topLevel(cwd: string, machine?: Machine): Promise<string |
 }
 
 /**
- * Where the session's work starts: the commit of the branch's oldest reflog
- * entry when that entry moved the branch to a point outside it ("branch:
- * Created from", or a fast-forward merge or pull, which is what older entries
- * expiring leaves first), else where HEAD leaves origin/master. Entries that
- * record the session's own work ("commit: ...", amend, rebase, cherry-pick),
- * a branch with no fork ("commit (initial)", "clone:") and a missing reflog all
- * take the fallback. A HEAD equal to the result means the session has no
- * commits of its own. Master itself has no such start.
+ * A step of a branch that made commits: the one its reflog entry names, or
+ * whatever `to` has that `from` lacks (`ownCommits`).
  */
-export async function forkPoint(cwd: string, master: string, machine?: Machine): Promise<string> {
-  const branch = await branchName(cwd, machine);
-  if (branch !== null && `origin/${branch}` !== master) {
-    const { code, out } = await run(
-      cwd,
-      ["reflog", "show", "--format=%H%x1f%gs", `refs/heads/${branch}`],
-      machine,
-    );
-    const [sha = "", message = ""] = (out.split("\n").at(-1) ?? "").split("\x1f");
-    const outside =
-      message.startsWith("branch: Created from") || message.endsWith(": Fast-forward");
-    if (code === 0 && sha !== "" && outside) return sha;
+type Step = { sha: string } | { from: string; to: string };
+
+/**
+ * The steps among a branch's reflog entries (newest first, as git lists them)
+ * that made commits of its own. What only moves the branch is no step: its
+ * creation, a reset, a pull or fetch, and a merge of master. A rebase made what
+ * it has on top of what it was rebased onto, which leaves out master's new
+ * commits.
+ */
+function reflogSteps(entries: { sha: string; message: string }[]): Step[] {
+  return entries.flatMap(({ sha, message }, index) => {
+    const step = reflogStep(sha, message, entries[index + 1]?.sha);
+    return step === null ? [] : [step];
+  });
+}
+
+/** One entry's step: it moved the branch from `previous` (when the reflog still has that) to `sha`. */
+function reflogStep(sha: string, message: string, previous: string | undefined): Step | null {
+  const rebased = /^(?:rebase|pull)\b.*(?:\(finish\)|finished): .* onto ([0-9a-f]{40,64})$/.exec(
+    message,
+  );
+  if (rebased !== null) return { from: rebased[1] ?? "", to: sha };
+  if (/^(?:pull|fetch|reset|branch)\b/.test(message)) return null;
+  if (/^merge (?:refs\/(?:heads|remotes)\/)?(?:origin\/)?(?:master|main|HEAD): /.test(message)) {
+    return null;
   }
-  return ok(cwd, ["merge-base", "HEAD", master], machine);
+  const made = /^(?:commit(?: \(([a-z-]+)\))?|cherry-pick|revert): (.*)$/.exec(message);
+  if (made !== null) {
+    const [, kind, subject = ""] = made;
+    if (mergesMaster(subject)) return null;
+    // A merge brought more than the commit the entry names.
+    if (kind !== "merge") return { sha };
+  }
+  return previous === undefined || previous === sha ? null : { from: previous, to: sha };
+}
+
+/**
+ * Where the branch's own commits are to be found, newest first: its reflog,
+ * which still knows them once they have landed. A detached HEAD and master
+ * itself have what HEAD has since it left origin/master; so does, on top of the
+ * reflog, a branch whose reflog no longer reaches back to its creation.
+ */
+async function ownSteps(
+  cwd: string,
+  head: string,
+  master: string,
+  machine: Machine,
+): Promise<Step[]> {
+  const sinceMaster = async (): Promise<Step> => ({
+    from: await ok(cwd, ["merge-base", head, master], machine),
+    to: head,
+  });
+  const branch = await branchName(cwd, machine);
+  if (branch === null || `origin/${branch}` === master) return [await sinceMaster()];
+  const { code, out } = await run(
+    cwd,
+    ["reflog", "show", "--format=%H%x1f%gs", `refs/heads/${branch}`],
+    machine,
+  );
+  const entries =
+    code !== 0 || out === ""
+      ? []
+      : out.split("\n").map((line) => {
+          const [sha = "", message = ""] = line.split("\x1f");
+          return { sha, message };
+        });
+  const steps = reflogSteps(entries);
+  const intact = entries.at(-1)?.message.startsWith("branch: Created from") === true;
+  return intact ? steps : [...steps, await sinceMaster()];
+}
+
+/** How many commits one git command line names: Windows allows about 32k characters. */
+const BATCH = 200;
+
+/** The first of `shas` that `head` still has (not amended, rebased or reset away). */
+async function firstKept(
+  cwd: string,
+  head: string,
+  shas: string[],
+  machine: Machine,
+): Promise<string | null> {
+  for (let start = 0; start < shas.length; start += BATCH) {
+    const batch = shas.slice(start, start + BATCH);
+    const gone = new Set((await ok(cwd, ["rev-list", ...batch, `^${head}`], machine)).split("\n"));
+    const kept = batch.find((sha) => !gone.has(sha));
+    if (kept !== undefined) return kept;
+  }
+  return null;
+}
+
+/** The newest commit of the branch's own that `head` still has; asks no further than that one. */
+async function newestOwn(
+  cwd: string,
+  head: string,
+  steps: Step[],
+  machine: Machine,
+): Promise<string | null> {
+  let named: string[] = [];
+  for (const step of steps) {
+    if ("sha" in step) {
+      named.push(step.sha);
+      if (named.length < BATCH) continue;
+    }
+    const newer = await firstKept(cwd, head, named, machine);
+    if (newer !== null) return newer;
+    named = [];
+    if ("sha" in step) continue;
+    const made = await ownCommits(cwd, step.to, step.from, machine);
+    const kept = await firstKept(cwd, head, made, machine);
+    if (kept !== null) return kept;
+  }
+  return firstKept(cwd, head, named, machine);
+}
+
+export type OwnCommit = { sha: string; subject: string; merge: boolean };
+
+export type OwnWork = {
+  /**
+   * The commit to speak of and to wait on: the newest of the branch's own that
+   * is not on master, else the newest awaiting a deploy, else the newest; null
+   * when the branch has none of its own.
+   */
+  sha: string | null;
+  /** Its own commits that prod lacks, newest first. */
+  pending: OwnCommit[];
+  /** Some of those are not on master either. */
+  unmerged: boolean;
+};
+
+/**
+ * What the branch checked out in `cwd` made itself, of all `head` has, and how
+ * much of that prod lacks. Master's commits and other branches' that came with
+ * a merge of master are not its own; a merged writer branch's are.
+ */
+export async function ownWork(
+  cwd: string,
+  head: string,
+  prod: string,
+  master: string,
+  machine?: Machine,
+): Promise<OwnWork> {
+  const steps = await ownSteps(cwd, head, master, machine);
+  const out = await ok(
+    cwd,
+    ["log", "--topo-order", "--format=%H%x1f%P%x1f%s", head, `^${prod}`],
+    machine,
+  );
+  if (out !== "") {
+    const made = new Set<string>();
+    for (const step of steps) {
+      if ("sha" in step) made.add(step.sha);
+      else {
+        for (const sha of await ownCommits(cwd, step.to, step.from, machine, [prod])) made.add(sha);
+      }
+    }
+    const pending = out.split("\n").flatMap((line) => {
+      const [sha = "", parents = "", subject = ""] = line.split("\x1f");
+      return made.has(sha) ? [{ sha, subject, merge: parents.includes(" ") }] : [];
+    });
+    const [newest] = pending;
+    if (newest !== undefined) {
+      const off = new Set((await ok(cwd, ["rev-list", head, `^${master}`], machine)).split("\n"));
+      const stranded = pending.find(({ sha }) => off.has(sha));
+      return { sha: (stranded ?? newest).sha, pending, unmerged: stranded !== undefined };
+    }
+  }
+  return { sha: await newestOwn(cwd, head, steps, machine), pending: [], unmerged: false };
 }
 
 /** Whether the working tree has uncommitted changes (tracked or untracked). */
@@ -298,34 +445,26 @@ export async function changedPaths(cwd: string, sha: string, machine?: Machine):
 }
 
 /**
- * The commits a session's own branch made, from its fork point (`forkPoint`)
- * to `head`: what `head` has that the fork point lacks, less every merge that
- * brought master into the branch and all that merge brought. Merges of other
- * branches (a writer's) stay, with what they brought. Run in the session's
- * checkout: the fork point comes from its reflog.
+ * What `head` has that `fork` (and each of `without`) lacks, less every merge
+ * that brought master in and all that merge brought. Merges of other branches
+ * (a writer's) stay, with what they brought.
  */
 export async function ownCommits(
   cwd: string,
   head: string,
   fork: string,
   machine?: Machine,
+  without: string[] = [],
 ): Promise<string[]> {
   if (head === fork) return [];
-  const merges = await ok(
-    cwd,
-    ["log", "--merges", "--format=%H%x1f%P%x1f%s", head, `^${fork}`],
-    machine,
-  );
+  const range = [head, ...[fork, ...without].map((sha) => `^${sha}`)];
+  const merges = await ok(cwd, ["log", "--merges", "--format=%H%x1f%P%x1f%s", ...range], machine);
   const ofMaster = (merges === "" ? [] : merges.split("\n"))
     .map((line) => line.split("\x1f"))
     .filter(([, , subject = ""]) => mergesMaster(subject));
   // Leaving out a merged-in side only removes commits, so one pass over the merges is enough.
   const sides = ofMaster.flatMap(([, parents = ""]) => parents.split(" ").slice(1));
   const skip = new Set(ofMaster.map(([sha = ""]) => sha));
-  const out = await ok(
-    cwd,
-    ["rev-list", head, `^${fork}`, ...sides.map((sha) => `^${sha}`)],
-    machine,
-  );
+  const out = await ok(cwd, ["rev-list", ...range, ...sides.map((sha) => `^${sha}`)], machine);
   return out === "" ? [] : out.split("\n").filter((sha) => !skip.has(sha));
 }

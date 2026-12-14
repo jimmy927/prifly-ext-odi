@@ -3,6 +3,7 @@
  * the wake-up message, and the chip that says it.
  */
 
+import type { OwnCommit } from "./git";
 import type { Decoration, DecorationAction, DialogNumber, SnoozeOption } from "./prifly-api";
 
 const MINUTE = 60_000;
@@ -111,17 +112,37 @@ export function wakingLabel(sha: string, since: number, wakeAt: number): string 
 export type DeployState = "no-commits" | "unmerged" | "waiting" | "live";
 
 /**
- * The chip never looks settled while HEAD holds changes prod is not running:
- * "Live" once prod contains HEAD; "waiting" once HEAD is on origin/master but
- * not in prod, with or without commits of its own (a landed branch sits at
- * master's tip with none); "Not merged" while HEAD is on neither and the branch
- * has commits of its own. "No commits yet" only where nothing is pending: no
- * commits of its own and HEAD already in prod (or on no master at all).
+ * About the commits the session's own branch made (`git.ownWork`) and no
+ * others, wherever HEAD is: "No commits yet" when it made none; "Live" once
+ * prod has them all; else "Not merged" while one is not on origin/master, and
+ * "waiting" once all are.
  */
-export function deployState(onMaster: boolean, inProd: boolean, ownCommits: boolean): DeployState {
-  if (inProd) return ownCommits ? "live" : "no-commits";
-  if (onMaster) return "waiting";
-  return ownCommits ? "unmerged" : "no-commits";
+export function deployState(
+  ownCommits: boolean,
+  allOnMaster: boolean,
+  allInProd: boolean,
+): DeployState {
+  if (!ownCommits) return "no-commits";
+  if (allInProd) return "live";
+  return allOnMaster ? "waiting" : "unmerged";
+}
+
+/** How many commits the waiting chip names. */
+const LISTED = 5;
+
+/**
+ * Which of the branch's commits wait for a deploy, as the chip's hover says it.
+ * Merge commits are left out unless there is nothing else.
+ */
+export function waitingLines(pending: readonly OwnCommit[]): string[] {
+  const plain = pending.filter((commit) => !commit.merge);
+  const waiting = plain.length === 0 ? pending : plain;
+  const more = waiting.length - LISTED;
+  return [
+    `${waiting.length} of this branch's commits ${waiting.length === 1 ? "waits" : "wait"} for a deploy`,
+    ...waiting.slice(0, LISTED).map(({ sha, subject }) => `${short(sha)} ${subject}`.trim()),
+    ...(more > 0 ? [`and ${more} more`] : []),
+  ];
 }
 
 /**
@@ -182,10 +203,12 @@ export const short = (sha: string): string => sha.slice(0, 8);
 export type ChipInput = {
   sessionId: string;
   state: DeployState;
+  /** The branch's own commit the chip speaks of (`git.ownWork`); unused without commits of its own. */
   sha: string;
   subject: string;
   prodSha: string;
-  undeployed: number;
+  /** The branch's own commits that prod lacks, newest first. */
+  pending: readonly OwnCommit[];
   /** Epoch ms of the poll that saw prod move to contain the commit; undefined if it was already live. */
   liveSince: number | undefined;
   compareUrl: string;
@@ -234,7 +257,7 @@ export function deployChip(input: ChipInput): Decoration {
     gitRow: true,
   } as const;
   if (state === "no-commits") {
-    const details = [commit, "The branch has no commits of its own"];
+    const details = ["The branch has no commits of its own"];
     if (input.uncommitted) details.push("uncommitted changes");
     return { ...base, label: "No commits yet", tone: "muted", details };
   }
@@ -249,7 +272,7 @@ export function deployChip(input: ChipInput): Decoration {
         : `Live since ${cetTime(input.liveSince)} CET`;
   const details =
     state === "waiting"
-      ? [commit, `Prod runs ${short(prodSha)}`, `${input.undeployed} undeployed commits on master`]
+      ? [...waitingLines(input.pending), `Prod runs ${short(prodSha)}`]
       : [commit, `Prod runs ${short(prodSha)}`];
   // The commit's status says nothing about work not yet committed on top of it.
   if (input.uncommitted) {

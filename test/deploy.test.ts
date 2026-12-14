@@ -27,13 +27,13 @@ import { wakeMessage } from "../wake-message";
 
 describe("deployState", () => {
   test("not on master is not merged", () =>
-    expect(deployState(false, false, true)).toBe("unmerged"));
+    expect(deployState(true, false, false)).toBe("unmerged"));
   test("on master but not in prod waits", () =>
-    expect(deployState(true, false, true)).toBe("waiting"));
+    expect(deployState(true, true, false)).toBe("waiting"));
   test("in prod is live", () => expect(deployState(true, true, true)).toBe("live"));
   test("no commits of its own is never live or on master", () => {
-    expect(deployState(true, true, false)).toBe("no-commits");
-    expect(deployState(false, false, false)).toBe("no-commits");
+    expect(deployState(false, true, true)).toBe("no-commits");
+    expect(deployState(false, true, false)).toBe("no-commits");
   });
 });
 
@@ -62,16 +62,40 @@ describe("deployChip", () => {
     sha: "a".repeat(40),
     subject: "fix x",
     prodSha: "b".repeat(40),
-    undeployed: 9,
+    pending: [{ sha: "a".repeat(40), subject: "fix x", merge: false }],
     liveSince: undefined,
     compareUrl: "u",
     uncommitted: false,
   } as const;
-  test("waiting is a warning with the undeployed count", () => {
-    const chip = deployChip({ ...base, state: "waiting" });
+  const own = (n: number, merge = false) => ({
+    sha: String(n).repeat(40),
+    subject: `commit ${n}`,
+    merge,
+  });
+  test("waiting is a warning that names the branch's waiting commits, merges left out", () => {
+    const chip = deployChip({ ...base, state: "waiting", pending: [own(1, true), own(2), own(3)] });
     expect(chip.tone).toBe("warning");
     expect(chip.label).toBe("On master · waiting for deploy");
-    expect(chip.details).toContain("9 undeployed commits on master");
+    expect(chip.details).toEqual([
+      "2 of this branch's commits wait for a deploy",
+      "22222222 commit 2",
+      "33333333 commit 3",
+      "Prod runs bbbbbbbb",
+    ]);
+    expect(chip.actions?.find((a) => a.id === "snooze")?.disabled).toBe(false);
+  });
+  test("one commit waits; a merge is named when there is nothing else", () => {
+    expect(deployChip({ ...base, state: "waiting", pending: [own(1, true)] }).details).toEqual([
+      "1 of this branch's commits waits for a deploy",
+      "11111111 commit 1",
+      "Prod runs bbbbbbbb",
+    ]);
+  });
+  test("a long list is capped", () => {
+    const pending = [1, 2, 3, 4, 5, 6, 7].map((n) => own(n));
+    const details = deployChip({ ...base, state: "waiting", pending }).details;
+    expect(details?.[0]).toBe("7 of this branch's commits wait for a deploy");
+    expect(details?.slice(-3)).toEqual(["55555555 commit 5", "and 2 more", "Prod runs bbbbbbbb"]);
   });
   test("live names the CET time and disables the snooze", () => {
     const chip = deployChip({ ...base, state: "live", liveSince: Date.UTC(2026, 0, 15, 13, 5) });
@@ -92,33 +116,11 @@ describe("deployChip", () => {
     expect(chip.tone).toBe("muted");
     expect(chip.details?.[0]).toBe("Last commit aaaaaaaa: Live since 14:05 CET");
   });
-  test("uncommitted changes on a waiting commit keep the undeployed count", () => {
+  test("uncommitted changes on a waiting commit keep the waiting commits", () => {
     const chip = deployChip({ ...base, state: "waiting", uncommitted: true });
     expect(chip.label).toBe("Uncommitted changes");
     expect(chip.details?.[0]).toBe("Last commit aaaaaaaa: On master · waiting for deploy");
-    expect(chip.details).toContain("9 undeployed commits on master");
-  });
-});
-
-describe("no own commits, HEAD on master but not in prod", () => {
-  const input = {
-    sessionId: "s1",
-    sha: "a".repeat(40),
-    subject: "landed",
-    prodSha: "b".repeat(40),
-    undeployed: 3,
-    liveSince: undefined,
-    compareUrl: "u",
-    uncommitted: false,
-  } as const;
-  test("is waiting, not no-commits", () => expect(deployState(true, false, false)).toBe("waiting"));
-  test("shows the warning chip with the snooze enabled", () => {
-    const state = deployState(true, false, false);
-    const chip = deployChip({ ...input, state });
-    expect(chip.label).toBe("On master · waiting for deploy");
-    expect(chip.tone).toBe("warning");
-    expect(chip.actions?.find((a) => a.id === "snooze")?.disabled).toBe(false);
-    expect(snoozeOption(state, false, input.sha).enabled).toBe(true);
+    expect(chip.details).toContain("1 of this branch's commits waits for a deploy");
   });
 });
 
@@ -126,9 +128,9 @@ describe("no commits yet", () => {
   const input = {
     sessionId: "s1",
     sha: "a".repeat(40),
-    subject: "merge",
+    subject: "another session's",
     prodSha: "b".repeat(40),
-    undeployed: 0,
+    pending: [],
     liveSince: undefined,
     compareUrl: "u",
     state: "no-commits",
@@ -137,7 +139,7 @@ describe("no commits yet", () => {
     const chip = deployChip({ ...input, uncommitted: false });
     expect(chip.label).toBe("No commits yet");
     expect(chip.tone).toBe("muted");
-    expect(chip.details).not.toContain("uncommitted changes");
+    expect(chip.details).toEqual(["The branch has no commits of its own"]);
     expect(chip.actions?.find((a) => a.id === "snooze")?.disabled).toBe(true);
   });
   test("uncommitted changes show in the hover lines", () => {
@@ -156,16 +158,16 @@ describe("a session's chip across polls", () => {
       sha,
       subject: "x",
       prodSha: newProd,
-      undeployed: 1,
+      pending: [],
       liveSince,
       compareUrl: "u",
       uncommitted: false,
     }).label;
-  test("a branch with no commits of its own, even on master and in prod", () => {
-    expect(chipFor(deployState(true, true, false), undefined)).toBe("No commits yet");
+  test("a branch with no commits of its own, whatever prod lacks", () => {
+    expect(chipFor(deployState(false, true, false), undefined)).toBe("No commits yet");
   });
   test("one commit merged to master but not in prod waits", () => {
-    expect(chipFor(deployState(true, false, true), undefined)).toBe(
+    expect(chipFor(deployState(true, true, false), undefined)).toBe(
       "On master · waiting for deploy",
     );
   });
@@ -185,73 +187,12 @@ describe("a session's chip across polls", () => {
   });
 });
 
-describe("git.forkPoint", () => {
-  function sh(cwd: string, ...args: string[]): string {
-    const done = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
-    if (done.exitCode !== 0) throw new Error(done.stderr.toString());
-    return done.stdout.toString().trim();
-  }
-  function repo(): string {
-    const dir = mkdtempSync(join(tmpdir(), "fork-"));
-    sh(dir, "init", "-q", "-b", "master");
-    sh(dir, "config", "user.email", "t@t");
-    sh(dir, "config", "user.name", "t");
-    sh(dir, "commit", "-q", "--allow-empty", "-m", "one");
-    sh(dir, "update-ref", "refs/remotes/origin/master", "HEAD");
-    return dir;
-  }
-  test("a fresh branch's HEAD is its fork point, until it commits", async () => {
-    const dir = repo();
-    sh(dir, "checkout", "-q", "-b", "work");
-    expect(await git.forkPoint(dir, "origin/master")).toBe(await git.head(dir));
-    sh(dir, "commit", "-q", "--allow-empty", "-m", "two");
-    expect(await git.forkPoint(dir, "origin/master")).not.toBe(await git.head(dir));
-  });
-  test("master itself has no commits of its own", async () => {
-    const dir = repo();
-    expect(await git.forkPoint(dir, "origin/master")).toBe(await git.head(dir));
-  });
-  test("without a reflog it falls back to the merge base", async () => {
-    const dir = repo();
-    sh(dir, "checkout", "-q", "-b", "work");
-    sh(dir, "reflog", "expire", "--expire=now", "--all");
-    expect(await git.forkPoint(dir, "origin/master")).toBe(await git.head(dir));
-  });
-  test("a landed branch whose reflog starts at a fast-forward keeps its own commits", async () => {
-    const dir = repo();
-    sh(dir, "commit", "-q", "--allow-empty", "-m", "two");
-    sh(dir, "update-ref", "refs/remotes/origin/master", "HEAD");
-    sh(dir, "checkout", "-q", "-b", "work", "HEAD~1");
-    sh(dir, "reflog", "expire", "--expire=now", "refs/heads/work");
-    sh(dir, "merge", "-q", "--ff-only", "origin/master");
-    const start = await git.head(dir);
-    sh(dir, "commit", "-q", "--allow-empty", "-m", "three");
-    sh(dir, "update-ref", "refs/remotes/origin/master", "HEAD");
-    const head = await git.head(dir);
-    const fork = await git.forkPoint(dir, "origin/master");
-    expect(fork).toBe(start);
-    expect(fork).not.toBe(head);
-    expect(deployState(true, true, head !== fork)).not.toBe("no-commits");
-  });
-  test("an expired reflog that now starts at the branch's own commit still sees it", async () => {
-    const dir = repo();
-    const base = await git.head(dir);
-    sh(dir, "checkout", "-q", "-b", "work");
-    sh(dir, "reflog", "expire", "--expire=now", "refs/heads/work");
-    sh(dir, "commit", "-q", "--allow-empty", "-m", "first");
-    const first = await git.head(dir);
-    expect(await git.forkPoint(dir, "origin/master")).not.toBe(first);
-    sh(dir, "commit", "-q", "--allow-empty", "-m", "second");
-    const fork = await git.forkPoint(dir, "origin/master");
-    expect(fork).toBe(base);
-    expect(fork).not.toBe(await git.head(dir));
-  });
-  test("uncommitted changes are seen", async () => {
-    const dir = repo();
-    expect(await git.hasUncommitted(dir)).toBe(false);
-    await Bun.write(join(dir, "f"), "x");
-    expect(await git.hasUncommitted(dir)).toBe(true);
-  });
+test("uncommitted changes are seen", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dirty-"));
+  Bun.spawnSync(["git", "-C", dir, "init", "-q"]);
+  expect(await git.hasUncommitted(dir)).toBe(false);
+  await Bun.write(join(dir, "f"), "x");
+  expect(await git.hasUncommitted(dir)).toBe(true);
 });
 
 describe("isOdiRemote", () => {
@@ -333,7 +274,7 @@ describe("delays after the deploy", () => {
       sha,
       subject: "",
       prodSha: sha,
-      undeployed: 0,
+      pending: [],
       liveSince: undefined,
       compareUrl: "u",
       uncommitted: false,
@@ -428,7 +369,7 @@ test("the chip offers Change wake message only while a standing message is saved
       sha: "a".repeat(40),
       subject: "fix x",
       prodSha: "b".repeat(40),
-      undeployed: 9,
+      pending: [],
       liveSince: undefined,
       compareUrl: "u",
       uncommitted: false,

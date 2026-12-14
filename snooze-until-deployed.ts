@@ -1,6 +1,7 @@
 /**
  * `odi-snooze-until-deployed [sha] [--after <wait>]`: snooze this session
- * until `sha` (default HEAD) is live on prod, and `--after` longer (default 0):
+ * until `sha` (default: the newest commit the branch made itself, else HEAD)
+ * is live on prod, and `--after` longer (default 0):
  * days (`2`, `1.5`) or a wait with a unit (`3d`, `12h`, `5m`; see `parseWait`).
  * The request is queued in `queue/` (see `queue.ts`); the extension snoozes
  * the session, and wakes it with the default message.
@@ -48,6 +49,11 @@ let isAncestor = false;
 if (branch !== null) {
   try {
     await git.fetchBranch(cwd, branch);
+    if (!explicit) {
+      // The branch's own commit, as the chip has it: HEAD may be a merge of master on top.
+      const master = `origin/${branch}`;
+      sha = (await git.ownWork(cwd, sha, master, master)).sha ?? sha;
+    }
     isAncestor = await git.isAncestor(cwd, sha, `origin/${branch}`);
   } catch (error) {
     fetchError = error instanceof Error ? error.message : String(error);

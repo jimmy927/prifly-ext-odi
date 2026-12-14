@@ -19,21 +19,31 @@ afterEach(async () => {
   git.setRunner(null);
 });
 
+/**
+ * What the fake git says, by how the command starts; anything else gets HEAD.
+ * The branch committed HEAD itself, which is on master and not in prod.
+ */
+const ANSWERS: [string, string][] = [
+  ["remote get-url", "git@github.com:artemisrec/odi.git"],
+  ["symbolic-ref", "feature"],
+  ["reflog", `${HEAD}\x1fcommit: mine`],
+  ["log --topo-order", `${HEAD}\x1f${PROD}\x1fmine`],
+  ["log --merges", ""],
+  ["rev-list", ""],
+];
+
 /** The extension, activated on one session whose commit waits for a deploy. */
 async function waiting(features: string[]) {
   globalThis.fetch = (async () =>
     new Response("", { headers: { "x-app-version": PROD } })) as unknown as typeof fetch;
   git.setRunner(async (_cwd, args) => {
     const line = args.join(" ");
-    if (line.startsWith("remote get-url")) {
-      return { code: 0, out: "git@github.com:artemisrec/odi.git", err: "" };
-    }
     if (line.startsWith("merge-base --is-ancestor")) {
       return { code: args.at(-1) === PROD ? 1 : 0, out: "", err: "" };
     }
-    if (line.startsWith("symbolic-ref")) return { code: 0, out: "feature", err: "" };
     if ((args[1] ?? "").includes("gh pr list")) return { code: 0, out: "[]", err: "" };
-    return { code: 0, out: HEAD, err: "" };
+    const out = ANSWERS.find(([start]) => line.startsWith(start))?.[1] ?? HEAD;
+    return { code: 0, out, err: "" };
   });
 
   const folder = await mkdtemp(join(tmpdir(), "odi-delay-"));

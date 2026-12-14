@@ -122,13 +122,14 @@ describe("a poll over many sessions", () => {
     const cache = newPollCache();
     const state = parseState({});
     await poll(config, state, sessions, 0, cache);
-    expect(fake.count("merge-base --is-ancestor")).toBeGreaterThan(0);
+    expect(fake.count("log --topo-order")).toBe(5);
     fake.reset();
 
     const { snapshot } = await poll(config, state, sessions, 60_000, cache);
     expect(fake.count("remote get-url")).toBe(0);
     expect(fake.count("rev-parse --path-format")).toBe(0);
     expect(fake.count("merge-base")).toBe(0);
+    expect(fake.count("log --topo-order")).toBe(0);
     expect(fake.count("reflog")).toBe(0);
     expect(fake.count("symbolic-ref")).toBe(0);
     expect(fake.count("log -1")).toBe(0);
@@ -150,8 +151,8 @@ describe("a poll over many sessions", () => {
     if (decided === undefined) throw new Error("no decision cached");
     decided.key = "an older HEAD";
     await poll(config, state, sessions, 60_000, cache);
-    expect(fake.count("merge-base --is-ancestor", dirs[0])).toBe(2);
-    expect(fake.count("merge-base --is-ancestor", dirs[1])).toBe(0);
+    expect(fake.count("log --topo-order", dirs[0])).toBe(1);
+    expect(fake.count("log --topo-order", dirs[1])).toBe(0);
   });
 
   test("origin is asked again after an hour", async () => {

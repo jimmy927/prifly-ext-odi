@@ -28,6 +28,7 @@ import {
   short,
   snoozeLabel,
   snoozeOption,
+  waitingLines,
   waitText,
   wakingLabel,
 } from "./deploy";
@@ -295,7 +296,7 @@ function show(at: World): void {
         sha: row.sha,
         subject: row.subject,
         prodSha: snapshot.prodSha,
-        undeployed: snapshot.count,
+        pending: row.pending,
         liveSince: at.state.liveSince[row.sha],
         compareUrl: snapshot.compareUrl,
         uncommitted: row.uncommitted,
@@ -454,13 +455,15 @@ export function open(_launchId: string, key: string): Promise<LaunchItem> {
   if (snapshot === null || row === undefined) {
     return Promise.resolve({ title: "Deploy", markdown: "Prod has not been read yet." });
   }
+  const own = row.state !== "no-commits";
+  const about =
+    row.state === "waiting"
+      ? waitingLines(row.pending)
+      : [own ? `Commit ${short(row.sha)}: ${row.state}` : "The branch has no commits of its own"];
   return Promise.resolve({
-    title: `Deploy · ${short(row.sha)} ${row.subject}`.trim(),
+    title: own ? `Deploy · ${short(row.sha)} ${row.subject}`.trim() : "Deploy",
     url: snapshot.compareUrl,
-    markdown: [
-      `Commit ${short(row.sha)}: ${row.state}`,
-      `Prod runs ${short(snapshot.prodSha)}; ${snapshot.count} undeployed commits on master.`,
-    ].join("\n\n"),
+    markdown: [...about, `Prod runs ${short(snapshot.prodSha)}.`].join("\n\n"),
   });
 }
 
