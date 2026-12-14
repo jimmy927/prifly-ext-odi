@@ -97,10 +97,11 @@ let world: World | null = null;
 export async function activate(api: ExtensionApi): Promise<() => void> {
   const config = await readConfig(api.folder);
   usePreviewMachine(config.previewMachine);
+  const state = await readState(api.folder);
   const current: World = {
     api,
     config,
-    state: await readState(api.folder),
+    state,
     snapshot: null,
     error: null,
     running: false,
@@ -109,7 +110,13 @@ export async function activate(api: ExtensionApi): Promise<() => void> {
     watchedMachine: null,
     unwatchBranches: () => undefined,
     support: await loadSupport(api, odiBase(config), () => show(current)),
-    staging: createStaging({ api, repo: config.repo, onChange: () => show(current) }),
+    staging: createStaging({
+      api,
+      repo: config.repo,
+      state,
+      save: () => writeState(api.folder, state),
+      onChange: () => show(current),
+    }),
   };
   world = current;
   git.useHost(api);

@@ -1,7 +1,8 @@
 /**
  * The Staging chip's I/O: the PR through the reader's `gh` on the checkout's
  * machine, the environment's healthcheck from this host, a cache per branch,
- * and one timer that re-reads what is starting or being removed.
+ * and one timer that re-reads what is starting or being removed, and looks for
+ * the PR of each queued branch (`staging-queue.ts`).
  *
  * GitHub is read beside the deploy poll, never in it: a slow or failing `gh`
  * only leaves the chip as it was (or shows the error on the chip).
@@ -16,7 +17,6 @@ import {
   LABEL,
   OPEN_PR,
   type Pr,
-  parsePrList,
   START,
   STOP,
   type StagingState,
@@ -25,17 +25,16 @@ import {
   stagingState,
   stagingUrl,
 } from "./staging";
+import { findPr, setLabel } from "./staging-gh";
+import { type QueueState, StagingQueue } from "./staging-queue";
+import { type Row, Starter } from "./staging-start";
+
+export type { Row };
 
 /** How long a branch's state is trusted: settled, in transition (starting, removing), and after a gh failure. */
 export const TTL = { settled: 5 * 60_000, transient: 30_000, failed: 60_000 } as const;
 
 const HEALTH_TIMEOUT_MS = 10_000;
-
-const FIND_SCRIPT =
-  'gh pr list --repo "$1" --head "$2" --state open --json number,url,headRefOid,isCrossRepository,labels --limit 30';
-const EDIT_SCRIPT = 'gh pr edit "$1" --repo "$2" "$3" "$4"';
-
-export type Row = { id: string; cwd: string; machine: string | null };
 
 type Entry = {
   pr: Pr | null;
@@ -55,6 +54,9 @@ export type StagingDeps = {
   repo: string;
   /** The chips changed: show them. */
   onChange: () => void;
+  /** Where the queued branches are kept, and how to write it at once. */
+  state: QueueState;
+  save: () => Promise<void>;
   fetcher?: typeof fetch;
   now?: () => number;
   /** How long a transition waits for its next read; tests shorten it. */
@@ -75,11 +77,6 @@ export type Staging = {
 
 const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
 
-/** What a failed gh said: its first line, else the exit code. */
-function ghMessage(ran: { code: number; out: string; err: string }): string {
-  return firstLine(ran.err) || firstLine(ran.out) || `gh exited ${ran.code}`;
-}
-
 /** The environment's commit: 200 and an `x-app-version`; anything else (Traefik's 404, a timeout) is null. */
 export async function readHealth(
   url: string,
@@ -95,18 +92,6 @@ export async function readHealth(
   } catch {
     return null;
   }
-}
-
-/** The open PR of a branch, through gh on the checkout's machine; null when there is none. Throws gh's message. */
-export async function findPr(
-  repo: string,
-  branch: string,
-  cwd: string,
-  machine: string | null,
-): Promise<Pr | null> {
-  const ran = await git.shell(cwd, FIND_SCRIPT, [repo, branch], machine);
-  if (ran.code !== 0) throw new Error(ghMessage(ran));
-  return parsePrList(ran.out);
 }
 
 const keyOf = (branch: string | null): string => branch ?? "";
@@ -127,12 +112,46 @@ class Reader implements Staging {
   private rows: Row[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
+  private readonly queue: StagingQueue;
+  private readonly starter: Starter;
 
   constructor(deps: StagingDeps) {
     this.deps = deps;
     this.fetcher = deps.fetcher ?? fetch;
     this.now = deps.now ?? Date.now;
     this.transientMs = deps.transientMs ?? TTL.transient;
+    const { api, repo, state, save } = deps;
+    this.queue = new StagingQueue({
+      api,
+      repo,
+      state,
+      save,
+      now: this.now,
+      waitMs: this.transientMs,
+      failedMs: TTL.failed,
+      stopped: () => this.stopped,
+      seen: (branch, pr, cwd, machine) => this.seen(branch, pr, cwd, machine),
+      label: (branch, cwd, machine, pr) => this.edit(branch, cwd, machine, pr, true),
+      changed: () => this.changed(),
+    });
+    this.starter = new Starter({
+      api,
+      repo,
+      queue: this.queue,
+      stopped: () => this.stopped,
+      changed: () => this.changed(),
+      apply: (branch, row, pr, starting) => this.apply(branch, row, pr, starting),
+      wait: async (branch, row) => {
+        await this.queue.add(branch, row.cwd, row.machine);
+        this.schedule();
+      },
+    });
+    // A queue saved before a restart is looked for even if no poll ever succeeds.
+    this.schedule();
+  }
+
+  private changed(): void {
+    if (!this.stopped) this.deps.onChange();
   }
 
   private stateOf(entry: Entry): StagingState {
@@ -197,10 +216,11 @@ class Reader implements Staging {
     return job;
   }
 
-  /** One timer for the whole extension, set only while some branch is starting or being removed. */
+  /** One timer for the whole extension, set only while some branch is starting, being removed or queued. */
   private schedule(): void {
     if (this.stopped || this.timer !== undefined) return;
-    if (![...this.entries.values()].some((entry) => this.transient(entry))) return;
+    const transient = [...this.entries.values()].some((entry) => this.transient(entry));
+    if (!transient && this.queue.branches().length === 0) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.rereadTransient();
@@ -208,7 +228,7 @@ class Reader implements Staging {
   }
 
   private async rereadTransient(): Promise<void> {
-    const jobs: Promise<void>[] = [];
+    const jobs: Promise<void>[] = [this.queue.settleDue()];
     for (const [key, entry] of this.entries) {
       if (this.transient(entry) && this.due(entry)) {
         jobs.push(this.load(key === "" ? null : key, entry.cwd, entry.machine));
@@ -229,15 +249,37 @@ class Reader implements Staging {
     if (branchError !== undefined) return this.note(sessionId, branchError, this.now());
     const branch = this.branches.get(sessionId);
     const entry = branch === undefined ? undefined : this.entries.get(keyOf(branch));
-    if (entry === undefined) return this.note(sessionId, "Reading the pull request…", this.now());
+    const waiting = this.waitingState(branch);
+    if (waiting !== null && branch !== undefined && branch !== null) {
+      return stagingChip({
+        sessionId,
+        state: waiting,
+        branch,
+        pr: entry?.pr ?? null,
+        healthSha: null,
+        checkedAt: this.now(),
+        error: this.queue.error(branch),
+      });
+    }
+    if (branch === undefined || entry === undefined) {
+      return this.note(sessionId, "Reading the pull request…", this.now());
+    }
     if (entry.error !== undefined) return this.note(sessionId, entry.error, entry.at);
     return stagingChip({
       sessionId,
       state: this.stateOf(entry),
+      branch,
       pr: entry.pr,
       healthSha: entry.healthSha,
       checkedAt: entry.at,
     });
+  }
+
+  /** The reader's own waiting on a branch, which outranks what was last read of its PR. */
+  private waitingState(branch: string | null | undefined): "queued" | "creating" | null {
+    if (branch === undefined || branch === null) return null;
+    if (this.queue.has(branch)) return "queued";
+    return this.starter.isCreating(branch) ? "creating" : null;
   }
 
   private async refreshRow(row: Row): Promise<void> {
@@ -254,6 +296,12 @@ class Reader implements Staging {
       return;
     }
     this.branches.set(row.id, branch);
+    if (branch !== null && this.queue.has(branch)) {
+      // Queued shows as soon as the branch is known, not after gh answers.
+      this.changed();
+      await this.queue.settleIfDue(branch);
+      return;
+    }
     if (this.due(this.entries.get(keyOf(branch)))) await this.load(branch, row.cwd, row.machine);
   }
 
@@ -279,62 +327,75 @@ class Reader implements Staging {
     const sessionId = sessionOfStagingKey(key);
     const branch = this.branches.get(sessionId);
     const row = this.rows.find((one) => one.id === sessionId);
-    const entry = branch === undefined ? undefined : this.entries.get(keyOf(branch));
-    if (branch === undefined || row === undefined || entry === undefined) {
+    if (branch === undefined || row === undefined) {
       throw new Error("The pull request has not been read yet.");
     }
-    if (actionId === OPEN_PR) return this.openPr(entry);
-    if (actionId !== START && actionId !== STOP) throw new Error(`Nothing to do for ${actionId}`);
+    if (actionId === OPEN_PR) return this.openPr(this.entries.get(keyOf(branch)));
+    if (actionId === START) return this.starter.start(branch, row);
+    if (actionId !== STOP) throw new Error(`Nothing to do for ${actionId}`);
+    if (branch !== null && this.queue.has(branch)) return this.starter.cancel(branch, row);
     if (branch === null) throw new Error("There is no open PR for this branch.");
-    return this.toggle(branch, row, entry, actionId === START);
+    return this.stop(branch, row);
   }
 
-  private async openPr(entry: Entry): Promise<string> {
-    if (entry.pr === null) throw new Error("There is no open PR for this branch.");
+  private async openPr(entry: Entry | undefined): Promise<string> {
+    if (!entry?.pr) throw new Error("There is no open PR for this branch.");
     const opened = await openUrl(this.deps.api, entry.pr.url);
     return opened ? `Opened ${entry.pr.url}` : `Could not open ${entry.pr.url}`;
   }
 
-  /** Add or remove the label on the PR as it is now (not as the chip last saw it), and show the transition at once. */
-  private async toggle(branch: string, row: Row, entry: Entry, starting: boolean): Promise<string> {
-    const { repo, api } = this.deps;
-    const pr = await findPr(repo, branch, row.cwd, row.machine);
+  /** Stop on a PR's chip, read live: the label comes off. */
+  private async stop(branch: string, row: Row): Promise<string> {
+    const pr = await findPr(this.deps.repo, branch, row.cwd, row.machine);
     if (pr === null) throw new Error(`No open PR for ${branch}.`);
-    if (pr.fork) throw new Error(`PR #${pr.number} comes from a fork: it cannot get staging.`);
-    if (pr.labeled === starting) {
-      this.entries.set(keyOf(branch), {
-        ...entry,
-        pr,
-        at: this.now(),
-        error: undefined,
-        removing: false,
-      });
-      if (!this.stopped) this.deps.onChange();
-      return `PR #${pr.number} already ${starting ? "has" : "lacks"} the label "${LABEL}".`;
-    }
-    const flag = starting ? "--add-label" : "--remove-label";
-    const args = [String(pr.number), repo, flag, LABEL];
-    const ran = await git.shell(row.cwd, EDIT_SCRIPT, args, row.machine);
-    // gh's whole message names the cause (not logged in, no permission).
-    if (ran.code !== 0) {
-      throw new Error(ran.err.trim() || ran.out.trim() || `gh exited ${ran.code}`);
-    }
-    // A read already under way saw the PR before this; its answer is dropped.
-    this.toggles.set(keyOf(branch), (this.toggles.get(keyOf(branch)) ?? 0) + 1);
-    // The next read, in 30 s, says how far it is.
-    this.entries.set(keyOf(branch), {
-      ...entry,
-      pr: { ...pr, labeled: starting },
+    return this.apply(branch, row, pr, false);
+  }
+
+  /** Keep what was just read of a branch's PR; a read begun earlier no longer counts. */
+  private seen(branch: string, pr: Pr | null, cwd: string, machine: string | null): void {
+    const key = keyOf(branch);
+    if (pr !== null) this.toggles.set(key, (this.toggles.get(key) ?? 0) + 1);
+    this.entries.set(key, {
+      pr,
+      healthSha: this.entries.get(key)?.healthSha ?? null,
       at: this.now(),
       error: undefined,
-      removing: !starting,
+      removing: false,
+      cwd,
+      machine,
     });
-    api.log("staging_toggled", { pr: pr.number, label: starting ? "added" : "removed" });
-    if (!this.stopped) this.deps.onChange();
-    this.schedule();
+  }
+
+  /** Add or remove the label on the PR as just read (not as the chip last saw it), and show the transition at once. */
+  private async apply(branch: string, row: Row, pr: Pr, starting: boolean): Promise<string> {
+    if (pr.fork) throw new Error(`PR #${pr.number} comes from a fork: it cannot get staging.`);
+    if (pr.labeled === starting) {
+      this.seen(branch, pr, row.cwd, row.machine);
+      this.changed();
+      this.schedule();
+      return `PR #${pr.number} already ${starting ? "has" : "lacks"} the label "${LABEL}".`;
+    }
+    await this.edit(branch, row.cwd, row.machine, pr, starting);
     return starting
       ? `Added the label "${LABEL}" to PR #${pr.number}. ${stagingUrl(pr.number)} comes up about 4 min after the image is built.`
       : `Removed the label "${LABEL}" from PR #${pr.number}. The environment is being deleted.`;
+  }
+
+  private async edit(
+    branch: string,
+    cwd: string,
+    machine: string | null,
+    pr: Pr,
+    starting: boolean,
+  ): Promise<void> {
+    await setLabel(this.deps.repo, pr.number, starting, cwd, machine);
+    this.seen(branch, { ...pr, labeled: starting }, cwd, machine);
+    const entry = this.entries.get(keyOf(branch));
+    if (entry !== undefined) entry.removing = !starting;
+    this.deps.api.log("staging_toggled", { pr: pr.number, label: starting ? "added" : "removed" });
+    this.changed();
+    // The next read, in 30 s, says how far it is.
+    this.schedule();
   }
 
   item(key: string): LaunchItem {

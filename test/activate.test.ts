@@ -80,7 +80,9 @@ describe("activate", () => {
       (one["s1"] ?? []).filter((chip) => chip.label === "Staging"),
     );
     // A finished read (gh answered no PR), not the "Reading the pull request…" placeholder.
-    expect(staging.some((chip) => chip.details[0]?.startsWith("Open a PR first"))).toBe(true);
+    expect(
+      staging.some((chip) => chip.details[0] === "No pull request for branch feature yet"),
+    ).toBe(true);
   });
 
   test("still activates when git fails", async () => {

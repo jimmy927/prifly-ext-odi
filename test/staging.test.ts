@@ -57,6 +57,7 @@ describe("stagingChip", () => {
   const chip = (state: StagingState, one: Pr | null, health: string | null = null) =>
     stagingChip({
       sessionId: "s1",
+      branch: "feature",
       state,
       pr: one,
       healthSha: health,
@@ -77,8 +78,15 @@ describe("stagingChip", () => {
   test("no PR", () => {
     const c = chip("no-pr", null);
     expect([c.label, c.tone, c.url]).toEqual(["Staging", "muted", undefined]);
-    expect(c.details).toEqual(["Open a PR first: staging runs per pull request"]);
-    expect(disabled(c)).toEqual({ "staging-start": true, "staging-stop": true });
+    expect(c.details).toEqual([
+      "No pull request for branch feature yet",
+      "Start staging asks whether to create one, or to wait for one",
+    ]);
+    expect(disabled(c)).toEqual({
+      "staging-start": false,
+      "staging-stop": true,
+      "staging-pr": true,
+    });
   });
 
   test("fork", () => {
@@ -301,6 +309,8 @@ describe("the reader (fake gh through git.setRunner)", () => {
     const staging = createStaging({
       api: { log: (m: string) => logs.push(m), features: [] } as unknown as ExtensionApi,
       repo: "artemisrec/odi",
+      state: { stagingQueue: [], repoDir: "", repoMachine: null },
+      save: async () => undefined,
       onChange: () => undefined,
       fetcher,
       now: () => clock.t,

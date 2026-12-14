@@ -172,6 +172,35 @@ export function subject(cwd: string, sha: string, machine?: Machine): Promise<st
   return ok(cwd, ["log", "-1", "--format=%s", sha], machine);
 }
 
+/** The branch HEAD tracks ("origin/master"), or null when it tracks none. */
+export async function upstream(cwd: string, machine?: Machine): Promise<string | null> {
+  const { code, out } = await run(cwd, ["rev-parse", "--abbrev-ref", "@{u}"], machine);
+  return code === 0 && out !== "" ? out : null;
+}
+
+/** The messages of the commits `to` has that `from` lacks, merges left out, oldest first. */
+export async function messages(
+  cwd: string,
+  from: string,
+  to: string,
+  machine?: Machine,
+): Promise<{ subject: string; body: string }[]> {
+  const range = `${from}..${to}`;
+  const out = await ok(
+    cwd,
+    ["log", "--no-merges", "--reverse", "--format=%s%x1f%b%x1e", range],
+    machine,
+  );
+  return out
+    .split("\x1e")
+    .map((one) => one.trim())
+    .filter((one) => one !== "")
+    .map((one) => {
+      const [subject = "", body = ""] = one.split("\x1f");
+      return { subject, body: body.trim() };
+    });
+}
+
 /** The checkout's `user.name`, or null when none is set. */
 export async function userName(cwd: string, machine?: Machine): Promise<string | null> {
   const { code, out } = await run(cwd, ["config", "user.name"], machine);

@@ -480,6 +480,8 @@ export type ConfirmSpec = {
    * them and never answers with one.
    */
   alternatives?: ConfirmAlternative[];
+  /** The session to ask over, as for `DialogSpec`; left out, the running tool call's. */
+  sessionId?: string;
 };
 
 /** What an extension tool asks the reader: prifly's pick card. */

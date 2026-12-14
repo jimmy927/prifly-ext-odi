@@ -9,6 +9,7 @@ import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { Snooze } from "./queue";
 import { parseSnooze } from "./queue";
+import { parseQueued, type QueuedStaging } from "./staging-queue";
 
 export type Config = {
   healthcheckUrl: string;
@@ -32,6 +33,8 @@ export type State = {
   wakeMessage: string | null;
   /** Release-note nudges: the origin/master sha first seen (commits at or before it are never asked about) and the shas already decided. */
   releaseNotes: { baseline: string | null; asked: string[] };
+  /** Branches waiting for a pull request to label `staging` (`staging-queue.ts`). */
+  stagingQueue: QueuedStaging[];
 };
 
 export const DEFAULTS: Config = {
@@ -73,9 +76,7 @@ export function parseState(raw: unknown): State {
   if (typeof live === "object" && live !== null) {
     for (const [sha, at] of Object.entries(live)) if (typeof at === "number") liveSince[sha] = at;
   }
-  const snoozes = Array.isArray(given["snoozes"])
-    ? given["snoozes"].flatMap((entry) => parseSnooze(entry) ?? [])
-    : [];
+  const snoozes = parseList(given["snoozes"], parseSnooze);
   const prod = given["prod"] as Record<string, unknown> | null | undefined;
   return {
     liveSince,
@@ -88,7 +89,13 @@ export function parseState(raw: unknown): State {
     repoMachine: savedText(given["repoMachine"]),
     wakeMessage: savedText(given["wakeMessage"]),
     releaseNotes: parseReleaseNotes(given["releaseNotes"]),
+    stagingQueue: parseList(given["stagingQueue"], parseQueued),
   };
+}
+
+/** Each entry of a saved list that still reads as one. */
+function parseList<T>(raw: unknown, parse: (entry: unknown) => T | null): T[] {
+  return Array.isArray(raw) ? raw.flatMap((entry) => parse(entry) ?? []) : [];
 }
 
 function parseReleaseNotes(raw: unknown): State["releaseNotes"] {
@@ -119,10 +126,23 @@ export async function readState(folder: string): Promise<State> {
   return parseState(await readJson(join(folder, "state.json")));
 }
 
-/** Written beside it and renamed over it, so a cut-short write never leaves a half file. */
-export async function writeState(folder: string, state: State): Promise<void> {
+/** By state file, the last write asked for: the next one waits for it. */
+const writing = new Map<string, Promise<void>>();
+
+/**
+ * Written beside it and renamed over it, so a cut-short write never leaves a
+ * half file. One at a time: the poll and a click both write, through the same
+ * temporary name.
+ */
+export function writeState(folder: string, state: State): Promise<void> {
   const path = join(folder, "state.json");
   const temp = `${path}.${process.pid}.tmp`;
-  await Bun.write(temp, `${JSON.stringify(state, null, 2)}\n`);
-  await rename(temp, path);
+  const job = (writing.get(path) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(async () => {
+      await Bun.write(temp, `${JSON.stringify(state, null, 2)}\n`);
+      await rename(temp, path);
+    });
+  writing.set(path, job);
+  return job;
 }

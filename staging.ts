@@ -24,7 +24,29 @@ export type Pr = {
   labeled: boolean;
 };
 
-export type StagingState = "no-pr" | "fork" | "off" | "starting" | "live" | "removing";
+/**
+ * `queued` (Start clicked before there is a PR, `staging-queue.ts`) and
+ * `creating` (its PR is being created, `staging-create.ts`) are the reader's
+ * own doing, not something `stagingState` reads off GitHub.
+ */
+export type StagingState =
+  | "no-pr"
+  | "queued"
+  | "creating"
+  | "fork"
+  | "off"
+  | "starting"
+  | "live"
+  | "removing";
+
+/** Why a branch can never have staging queued; null when it can (null branch: a detached HEAD). */
+export function cannotQueue(branch: string | null): string | null {
+  if (branch === null) return "No branch is checked out (detached HEAD): staging cannot be queued";
+  if (branch === "master" || branch === "main") {
+    return `${branch} has no pull request of its own: staging cannot be queued`;
+  }
+  return null;
+}
 
 export const stagingUrl = (number: number): string => `https://pr-${number}.staging.artemisrec.com`;
 
@@ -103,6 +125,10 @@ export type StagingInput = {
   checkedAt: number;
   /** A muted `Staging` chip with just this line: the PR could not be read (gh), or is not read yet. */
   note?: string;
+  /** The session's branch, null for a detached HEAD: what Start, queued and creating go by. */
+  branch?: string | null;
+  /** A queued branch's last failure, gh's first line. */
+  error?: string | undefined;
 };
 
 export const stagingKey = (sessionId: string): string => `staging:${sessionId}`;
@@ -115,31 +141,83 @@ export const START = "staging-start";
 export const STOP = "staging-stop";
 export const OPEN_PR = "staging-pr";
 
-function actions(state: StagingState, pr: Pr | null): DecorationAction[] {
-  const n = pr === null ? "" : ` #${pr.number}`;
-  const url = pr === null ? "" : stagingUrl(pr.number);
-  const noPr = pr === null ? "" : `PR #${pr.number}`;
+function stopConfirm(state: StagingState, pr: Pr | null, branch: string | null): string {
+  if (state === "queued") return `Cancels the queued staging for ${branch}. No label is added.`;
+  if (pr === null) return "";
+  return `Removes the label "${LABEL}" from PR #${pr.number}. The environment pr-${pr.number} and its data are deleted.`;
+}
+
+/**
+ * The menu: always the same three items in the same places, enabled or not.
+ * Start without a PR has no confirm of its own: the click asks, on a card
+ * (`staging-create.ts`), and a second question would be one too many.
+ */
+function actions(
+  state: StagingState,
+  pr: Pr | null,
+  branch: string | null = null,
+): DecorationAction[] {
+  const startable =
+    state === "off" || (state === "no-pr" && pr === null && cannotQueue(branch) === null);
   return [
     {
       id: START,
       label: pr === null ? "Start staging…" : `Start staging for PR #${pr.number}…`,
       confirm:
-        pr === null
+        pr === null || state === "queued"
           ? ""
-          : `Adds the label "${LABEL}" to ${noPr} on artemisrec/odi. CI then deploys the branch to ${url} (about 4 min after the image is built); every push rolls out.`,
-      disabled: state !== "off",
+          : `Adds the label "${LABEL}" to PR #${pr.number} on artemisrec/odi. CI then deploys the branch to ${stagingUrl(pr.number)} (about 4 min after the image is built); every push rolls out.`,
+      disabled: !startable,
     },
     {
       id: STOP,
       label: "Stop staging…",
       destructive: true,
-      confirm:
-        pr === null
-          ? ""
-          : `Removes the label "${LABEL}" from ${noPr}. The environment pr-${pr.number} and its data are deleted.`,
-      disabled: state !== "starting" && state !== "live",
+      confirm: stopConfirm(state, pr, branch),
+      disabled: state !== "queued" && state !== "starting" && state !== "live",
     },
-    ...(pr === null ? [] : [{ id: OPEN_PR, label: `Open PR${n}` }]),
+    {
+      id: OPEN_PR,
+      label: pr === null ? "Open PR" : `Open PR #${pr.number}`,
+      disabled: pr === null,
+    },
+  ];
+}
+
+type Base = Pick<Decoration, "key" | "icon" | "gitRow">;
+
+/** The chips of a branch whose PR the reader is waiting for: queued, or being created. */
+function waitingChip(input: StagingInput, base: Base): Decoration {
+  const branch = input.branch ?? null;
+  const acts = actions(input.state, input.pr, branch);
+  if (input.state === "creating") {
+    return {
+      ...base,
+      label: "Staging creating PR…",
+      tone: "info",
+      details: [`Pushing ${branch} and opening its pull request`],
+      actions: acts.map((action) => ({ ...action, disabled: true })),
+    };
+  }
+  return {
+    ...base,
+    label: "Staging queued",
+    tone: input.error === undefined ? "info" : "warning",
+    details: [
+      ...(input.error === undefined ? [] : [input.error]),
+      `Waits for a PR on branch ${branch}`,
+      `The label "${LABEL}" is added when it is found; Stop cancels`,
+    ],
+    actions: acts,
+  };
+}
+
+function noPrDetails(branch: string | null): string[] {
+  const reason = cannotQueue(branch);
+  if (reason !== null) return [reason];
+  return [
+    `No pull request for branch ${branch} yet`,
+    "Start staging asks whether to create one, or to wait for one",
   ];
 }
 
@@ -159,13 +237,15 @@ export function stagingChip(input: StagingInput): Decoration {
       actions: actions("no-pr", pr).map((action) => ({ ...action, disabled: true })),
     };
   }
-  const acts = actions(state, pr);
+  if (state === "queued" || state === "creating") return waitingChip(input, base);
+  const branch = input.branch ?? null;
+  const acts = actions(state, pr, branch);
   if (state === "no-pr" || pr === null) {
     return {
       ...base,
       label: "Staging",
       tone: "muted",
-      details: ["Open a PR first: staging runs per pull request"],
+      details: noPrDetails(branch),
       actions: acts,
     };
   }
