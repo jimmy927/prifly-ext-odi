@@ -52,6 +52,7 @@ import { watchCheckout } from "./ref-watch";
 import { nudgeReleaseNotes } from "./release-note";
 import { usePreviewMachine } from "./release-note-preview";
 import { createStaging, refreshSessions, type Staging } from "./staging-io";
+import { clearSnoozes } from "./staging-snooze";
 import { type Config, odiBase, readConfig, readState, type State, writeState } from "./state";
 import {
   checkoutOf,
@@ -403,8 +404,8 @@ async function snoozeUntilDeployed(
   const snoozable = row.state === "waiting";
   if (snoozable) {
     // The reader's own click: no card, the host allows `snooze` here.
-    const request = { sessionId: row.id, sha: row.sha, message, delayMs };
-    at.state.snoozes = [...at.state.snoozes.filter((entry) => entry.sessionId !== row.id), request];
+    clearSnoozes(at.state, row.id);
+    at.state.snoozes.push({ sessionId: row.id, sha: row.sha, message, delayMs });
     at.api.snooze(row.id, { until: null, label: snoozeLabel(row.sha, delayMs) });
   }
   await writeState(at.api.folder, at.state);

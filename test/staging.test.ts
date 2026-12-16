@@ -84,6 +84,7 @@ describe("stagingChip", () => {
     ]);
     expect(disabled(c)).toEqual({
       "staging-start": false,
+      "staging-snooze": true,
       "staging-stop": true,
       "staging-pr": true,
     });
@@ -95,6 +96,7 @@ describe("stagingChip", () => {
     expect(c.details.join(" ")).toContain("fork cannot get staging");
     expect(disabled(c)).toEqual({
       "staging-start": true,
+      "staging-snooze": true,
       "staging-stop": true,
       "staging-pr": false,
     });
@@ -109,6 +111,7 @@ describe("stagingChip", () => {
     ]);
     expect(disabled(c)).toEqual({
       "staging-start": false,
+      "staging-snooze": true,
       "staging-stop": true,
       "staging-pr": false,
     });
@@ -129,6 +132,7 @@ describe("stagingChip", () => {
     ]);
     expect(disabled(c)).toEqual({
       "staging-start": true,
+      "staging-snooze": false,
       "staging-stop": false,
       "staging-pr": false,
     });
@@ -152,6 +156,7 @@ describe("stagingChip", () => {
     ]);
     expect(disabled(c)).toEqual({
       "staging-start": true,
+      "staging-snooze": true,
       "staging-stop": false,
       "staging-pr": false,
     });
@@ -172,6 +177,7 @@ describe("stagingChip", () => {
     ]);
     expect(disabled(c)).toEqual({
       "staging-start": true,
+      "staging-snooze": true,
       "staging-stop": true,
       "staging-pr": false,
     });
@@ -309,7 +315,7 @@ describe("the reader (fake gh through git.setRunner)", () => {
     const staging = createStaging({
       api: { log: (m: string) => logs.push(m), features: [] } as unknown as ExtensionApi,
       repo: "artemisrec/odi",
-      state: { stagingQueue: [], repoDir: "", repoMachine: null },
+      state: { stagingQueue: [], stagingSnoozes: [], snoozes: [], repoDir: "", repoMachine: null },
       save: async () => undefined,
       onChange: () => undefined,
       fetcher,

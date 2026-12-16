@@ -8,6 +8,7 @@ import * as git from "../git";
 import type { ConfirmSpec, ExtensionApi } from "../prifly-api";
 import { createStaging } from "../staging-io";
 import type { QueueState } from "../staging-queue";
+import type { SnoozeState } from "../staging-snooze";
 
 export const HEAD = "a".repeat(40);
 
@@ -25,6 +26,10 @@ export type Fake = {
   /** Folders that are no checkout any more. */
   gone: string[];
   listFails: string | null;
+  /** The commit the environment runs; null while it does not answer. */
+  health: string | null;
+  /** The PR head's checks, as `gh pr view --json statusCheckRollup` lists them. */
+  checks: Record<string, string>[];
   editFails: string | null;
   pushFails: string | null;
   createFails: Ran | null;
@@ -46,6 +51,8 @@ export const fake = (extra: Partial<Fake> = {}): Fake => ({
   dirty: false,
   gone: [],
   listFails: null,
+  health: null,
+  checks: [],
   editFails: null,
   pushFails: null,
   createFails: null,
@@ -91,6 +98,7 @@ async function shell(of: Fake, cwd: string, script: string, args: string[]): Pro
   if (script.includes("gh pr edit")) kind = "edit";
   if (script.includes("gh pr create")) kind = "create";
   if (script.includes("git push")) kind = "push";
+  if (script.includes("statusCheckRollup")) kind = "checks";
   of.calls.push({ line: `${kind} ${args.join(" ")}`, cwd });
   if (kind === "edit") {
     const held = of.editGate;
@@ -99,6 +107,7 @@ async function shell(of: Fake, cwd: string, script: string, args: string[]): Pro
     return edit(of, args);
   }
   if (kind === "create") return create(of);
+  if (kind === "checks") return done(JSON.stringify({ statusCheckRollup: of.checks }));
   if (kind === "push") {
     await of.pushGate;
     return of.pushFails === null ? done() : failed(of.pushFails);
@@ -130,7 +139,11 @@ export type Answer = boolean | { alternative: string };
 
 export function setup(
   of: Fake,
-  options: { features?: string[]; answer?: Answer | (() => Promise<Answer>); state?: QueueState },
+  options: {
+    features?: string[];
+    answer?: Answer | (() => Promise<Answer>);
+    state?: QueueState & Partial<SnoozeState>;
+  },
 ) {
   git.setRunner(async (cwd, args) =>
     args[0] === "-c" ? shell(of, cwd, args[1] ?? "", args.slice(3)) : plain(of, cwd, args),
@@ -139,14 +152,23 @@ export function setup(
   const logs: string[] = [];
   const saved: string[] = [];
   const clock = { t: 1_000_000 };
-  const state: QueueState = options.state ?? {
-    stagingQueue: [],
-    repoDir: "/odi/.git",
-    repoMachine: null,
-  };
+  const given = options.state ?? { stagingQueue: [], repoDir: "/odi/.git", repoMachine: null };
+  const state = Object.assign(given, {
+    stagingSnoozes: given.stagingSnoozes ?? [],
+    snoozes: given.snoozes ?? [],
+  });
+  const slept: { session: string; label: string | undefined }[] = [];
+  const prompts: { session: string; text: string }[] = [];
+  const reach = { delivered: true };
   const api = {
     features: options.features ?? ["confirm", "confirm-alternatives"],
     log: (event: string) => logs.push(event),
+    snooze: (session: string, spec: { label?: string } | null) =>
+      slept.push({ session, label: spec?.label }),
+    prompt: async (session: string, text: string) => {
+      prompts.push({ session, text });
+      return { ...reach };
+    },
     confirm: async (spec: ConfirmSpec) => {
       cards.push(spec);
       const answer = options.answer ?? false;
@@ -159,11 +181,14 @@ export function setup(
     state,
     save: async () => void saved.push(state.stagingQueue.map((one) => one.branch).join()),
     onChange: () => undefined,
-    fetcher: (async () => new Response("", { status: 404 })) as unknown as typeof fetch,
+    fetcher: (async () =>
+      of.health === null
+        ? new Response("", { status: 404 })
+        : new Response("", { headers: { "x-app-version": of.health } })) as unknown as typeof fetch,
     now: () => clock.t,
     transientMs: 20,
   });
-  return { staging, api, state, saved, cards, logs, clock };
+  return { staging, api, state, saved, cards, logs, clock, slept, prompts, reach };
 }
 
 export const rows = [{ id: "s1", cwd: "/w", machine: null }];

@@ -138,6 +138,7 @@ export const isStagingKey = (key: string): boolean => key.startsWith("staging:")
 export const sessionOfStagingKey = (key: string): string => key.slice("staging:".length);
 
 export const START = "staging-start";
+export const SNOOZE = "staging-snooze";
 export const STOP = "staging-stop";
 export const OPEN_PR = "staging-pr";
 
@@ -148,7 +149,7 @@ function stopConfirm(state: StagingState, pr: Pr | null, branch: string | null):
 }
 
 /**
- * The menu: always the same three items in the same places, enabled or not.
+ * The menu: always the same four items in the same places, enabled or not.
  * Start without a PR has no confirm of its own: the click asks, on a card
  * (`staging-create.ts`), and a second question would be one too many.
  */
@@ -169,6 +170,7 @@ function actions(
           : `Adds the label "${LABEL}" to PR #${pr.number} on artemisrec/odi. CI then deploys the branch to ${stagingUrl(pr.number)} (about 4 min after the image is built); every push rolls out.`,
       disabled: !startable,
     },
+    { id: SNOOZE, label: "Snooze until staging is up", disabled: state !== "starting" },
     {
       id: STOP,
       label: "Stop staging…",

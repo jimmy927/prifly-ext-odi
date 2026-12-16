@@ -1,8 +1,9 @@
 /**
  * The Staging chip's I/O: the PR through the reader's `gh` on the checkout's
  * machine, the environment's healthcheck from this host, a cache per branch,
- * and one timer that re-reads what is starting or being removed, and looks for
- * the PR of each queued branch (`staging-queue.ts`).
+ * and one timer that re-reads what is starting or being removed, looks for the
+ * PR of each queued branch (`staging-queue.ts`) and wakes the sessions snoozed
+ * until staging is up (`staging-snooze.ts`).
  *
  * GitHub is read beside the deploy poll, never in it: a slow or failing `gh`
  * only leaves the chip as it was (or shows the error on the chip).
@@ -17,6 +18,7 @@ import {
   LABEL,
   OPEN_PR,
   type Pr,
+  SNOOZE,
   START,
   STOP,
   type StagingState,
@@ -27,6 +29,7 @@ import {
 } from "./staging";
 import { findPr, setLabel } from "./staging-gh";
 import { type QueueState, StagingQueue } from "./staging-queue";
+import { type Look, type SnoozeState, StagingSnoozes } from "./staging-snooze";
 import { type Row, Starter } from "./staging-start";
 
 export type { Row };
@@ -54,8 +57,8 @@ export type StagingDeps = {
   repo: string;
   /** The chips changed: show them. */
   onChange: () => void;
-  /** Where the queued branches are kept, and how to write it at once. */
-  state: QueueState;
+  /** Where the queued branches and the snoozes are kept, and how to write it at once. */
+  state: QueueState & SnoozeState;
   save: () => Promise<void>;
   fetcher?: typeof fetch;
   now?: () => number;
@@ -114,6 +117,7 @@ class Reader implements Staging {
   private stopped = false;
   private readonly queue: StagingQueue;
   private readonly starter: Starter;
+  private readonly snoozes: StagingSnoozes;
 
   constructor(deps: StagingDeps) {
     this.deps = deps;
@@ -146,7 +150,17 @@ class Reader implements Staging {
         this.schedule();
       },
     });
-    // A queue saved before a restart is looked for even if no poll ever succeeds.
+    this.snoozes = new StagingSnoozes({
+      api,
+      repo,
+      state,
+      save,
+      now: this.now,
+      waitMs: this.transientMs,
+      stopped: () => this.stopped,
+      look: (branch, cwd, machine) => this.look(branch, cwd, machine),
+    });
+    // A queue or a snooze saved before a restart is looked for even if no poll ever succeeds.
     this.schedule();
   }
 
@@ -216,11 +230,19 @@ class Reader implements Staging {
     return job;
   }
 
-  /** One timer for the whole extension, set only while some branch is starting, being removed or queued. */
+  /** A branch as of now for a snooze: the last read while it is fresh, else a new one. */
+  private async look(branch: string, cwd: string, machine: string | null): Promise<Look> {
+    const known = this.entries.get(branch);
+    const fresh = known !== undefined && this.now() - known.at < this.transientMs;
+    if (!fresh) await this.load(branch, cwd, machine);
+    return this.entries.get(branch) ?? { pr: null, healthSha: null, error: "not read yet" };
+  }
+
+  /** One timer for the whole extension, set only while some branch is starting, being removed or queued, or a session sleeps on one. */
   private schedule(): void {
     if (this.stopped || this.timer !== undefined) return;
     const transient = [...this.entries.values()].some((entry) => this.transient(entry));
-    if (!transient && this.queue.branches().length === 0) return;
+    if (!transient && this.queue.branches().length === 0 && !this.snoozes.any()) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.rereadTransient();
@@ -235,6 +257,8 @@ class Reader implements Staging {
       }
     }
     await Promise.all(jobs);
+    // After the reads above, so a snooze goes by them and asks for none of its own.
+    await this.snoozes.settle();
     if (this.stopped) return;
     this.deps.onChange();
     this.schedule();
@@ -332,10 +356,28 @@ class Reader implements Staging {
     }
     if (actionId === OPEN_PR) return this.openPr(this.entries.get(keyOf(branch)));
     if (actionId === START) return this.starter.start(branch, row);
+    if (actionId === SNOOZE) return this.snooze(branch, row);
     if (actionId !== STOP) throw new Error(`Nothing to do for ${actionId}`);
     if (branch !== null && this.queue.has(branch)) return this.starter.cancel(branch, row);
     if (branch === null) throw new Error("There is no open PR for this branch.");
     return this.stop(branch, row);
+  }
+
+  /** Snooze on what staging does now, not on what the chip last saw of it. */
+  private async snooze(branch: string | null, row: Row): Promise<string> {
+    if (branch === null) throw new Error("There is no open PR for this branch.");
+    await this.load(branch, row.cwd, row.machine);
+    this.changed();
+    const entry = this.entries.get(branch);
+    if (entry?.error !== undefined) throw new Error(entry.error);
+    const pr = entry?.pr ?? null;
+    if (entry === undefined || pr === null) throw new Error(`No open PR for ${branch}.`);
+    const state = this.stateOf(entry);
+    if (state === "live") return `Staging is already up: ${stagingUrl(pr.number)}`;
+    if (state !== "starting") throw new Error(`Staging for PR #${pr.number} is not starting.`);
+    const said = await this.snoozes.add(row.id, branch, row.cwd, row.machine, pr);
+    this.schedule();
+    return said;
   }
 
   private async openPr(entry: Entry | undefined): Promise<string> {

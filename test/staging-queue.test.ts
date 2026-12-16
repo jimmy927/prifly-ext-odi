@@ -40,6 +40,7 @@ describe("the staging queue", () => {
     expect(chip.details[0]).toBe("No pull request for branch feature yet");
     expect(chip.actions?.map((one) => one.id)).toEqual([
       "staging-start",
+      "staging-snooze",
       "staging-stop",
       "staging-pr",
     ]);

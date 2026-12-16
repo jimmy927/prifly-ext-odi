@@ -41,3 +41,76 @@ export async function setLabel(
   const ran = await git.shell(cwd, EDIT_SCRIPT, [String(number), repo, flag, LABEL], machine);
   if (ran.code !== 0) throw new Error(failure(ran));
 }
+
+/** A CI job on a PR's head, as far as staging goes. `conclusion` is "" while it is not done. */
+export type Job = { workflow: string; name: string; conclusion: string; url: string };
+
+/**
+ * The jobs staging needs, as "workflow/job": the image build, and the two that
+ * write the sha into hz-infra (after a push's build, and on the label). Every
+ * other job, a red test included, leaves staging alone.
+ */
+const STAGING_JOBS = new Set([
+  "CI/build / build",
+  "CI/staging-tag / update",
+  "Staging environment/environment / update",
+]);
+
+/** Conclusions that let staging go on. */
+const PASSED = new Set(["", "SUCCESS", "SKIPPED", "NEUTRAL"]);
+
+const JOBS_SCRIPT = 'gh pr view "$1" --repo "$2" --json statusCheckRollup';
+
+type Check = Record<string, unknown>;
+
+/**
+ * Staging's jobs out of `gh pr view --json statusCheckRollup`, the newest of
+ * each: the label put on twice ran its workflow twice on one commit.
+ */
+export function parseJobs(out: string): Job[] {
+  const rollup = (JSON.parse(out) as { statusCheckRollup?: unknown }).statusCheckRollup;
+  const checks: Check[] = Array.isArray(rollup) ? rollup : [];
+  const text = (check: Check, key: string): string => {
+    const value = check[key];
+    return typeof value === "string" ? value : "";
+  };
+  const newest = new Map<string, Check>();
+  for (const check of checks) {
+    const key = `${text(check, "workflowName")}/${text(check, "name")}`;
+    if (!STAGING_JOBS.has(key)) continue;
+    const known = newest.get(key);
+    // One not started yet has no start time, or year 1: it is the newest there is.
+    const waiting = text(check, "status") !== "COMPLETED";
+    if (
+      known === undefined ||
+      waiting ||
+      (text(known, "status") === "COMPLETED" && text(check, "startedAt") > text(known, "startedAt"))
+    ) {
+      newest.set(key, check);
+    }
+  }
+  return [...newest.values()].map((check) => ({
+    workflow: text(check, "workflowName"),
+    name: text(check, "name"),
+    conclusion: text(check, "status") === "COMPLETED" ? text(check, "conclusion") : "",
+    url: text(check, "detailsUrl"),
+  }));
+}
+
+/** The job that stops staging from coming up, if one does. */
+export const failedJob = (jobs: Job[]): Job | null =>
+  jobs.find((job) => !PASSED.has(job.conclusion)) ?? null;
+
+export const jobRuns = (jobs: Job[]): boolean => jobs.some((job) => job.conclusion === "");
+
+/** Staging's CI jobs on the PR's head. Throws gh's first line. */
+export async function findJobs(
+  repo: string,
+  number: number,
+  cwd: string,
+  machine: string | null,
+): Promise<Job[]> {
+  const ran = await git.shell(cwd, JOBS_SCRIPT, [String(number), repo], machine);
+  if (ran.code !== 0) throw new Error(failure(ran).split("\n")[0]);
+  return parseJobs(ran.out);
+}

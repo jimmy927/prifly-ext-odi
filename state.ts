@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Snooze } from "./queue";
 import { parseSnooze } from "./queue";
 import { parseQueued, type QueuedStaging } from "./staging-queue";
+import { parseStagingSnooze, type StagingSnooze } from "./staging-snooze";
 
 export type Config = {
   healthcheckUrl: string;
@@ -35,6 +36,8 @@ export type State = {
   releaseNotes: { baseline: string | null; asked: string[] };
   /** Branches waiting for a pull request to label `staging` (`staging-queue.ts`). */
   stagingQueue: QueuedStaging[];
+  /** Sessions asleep until their PR's staging is up (`staging-snooze.ts`). */
+  stagingSnoozes: StagingSnooze[];
 };
 
 export const DEFAULTS: Config = {
@@ -90,6 +93,7 @@ export function parseState(raw: unknown): State {
     wakeMessage: savedText(given["wakeMessage"]),
     releaseNotes: parseReleaseNotes(given["releaseNotes"]),
     stagingQueue: parseList(given["stagingQueue"], parseQueued),
+    stagingSnoozes: parseList(given["stagingSnoozes"], parseStagingSnooze),
   };
 }
 
