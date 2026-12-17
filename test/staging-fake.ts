@@ -98,7 +98,7 @@ async function shell(of: Fake, cwd: string, script: string, args: string[]): Pro
   if (script.includes("gh pr edit")) kind = "edit";
   if (script.includes("gh pr create")) kind = "create";
   if (script.includes("git push")) kind = "push";
-  if (script.includes("statusCheckRollup")) kind = "checks";
+  if (script.includes("gh pr view")) kind = "checks";
   of.calls.push({ line: `${kind} ${args.join(" ")}`, cwd });
   if (kind === "edit") {
     const held = of.editGate;

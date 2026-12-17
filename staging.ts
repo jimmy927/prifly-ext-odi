@@ -22,6 +22,12 @@ export type Pr = {
   fork: boolean;
   /** Carries the `staging` label. */
   labeled: boolean;
+  /**
+   * The base branch, set only when the PR conflicts with it and its head has no
+   * checks at all: GitHub runs no `pull_request` workflow on a conflicting PR,
+   * so no image is built and staging cannot start until the conflict is gone.
+   */
+  conflictBase?: string;
 };
 
 /**
@@ -83,13 +89,25 @@ export type GhPr = {
   headRefOid?: unknown;
   isCrossRepository?: unknown;
   labels?: unknown;
+  baseRefName?: unknown;
+  mergeable?: unknown;
+  mergeStateStatus?: unknown;
+  statusCheckRollup?: unknown;
 };
 
+/** The base branch when the PR conflicts with it and nothing ran on its head; else undefined. */
+function conflictBaseOf(pr: GhPr): string | undefined {
+  const conflicting = pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY";
+  const ran = Array.isArray(pr.statusCheckRollup) && pr.statusCheckRollup.length > 0;
+  if (!conflicting || ran) return undefined;
+  return typeof pr.baseRefName === "string" && pr.baseRefName !== "" ? pr.baseRefName : "master";
+}
+
 /**
- * The output of `gh pr list --json number,url,headRefOid,isCrossRepository,labels
- * --limit 30`: null for an empty list, else the first PR of the repo itself (a
- * fork's only when no other). Throws on anything
- * that is not that JSON.
+ * The output of `gh pr list --json number,url,headRefOid,isCrossRepository,labels,
+ * baseRefName,mergeable,mergeStateStatus,statusCheckRollup --limit 30`: null for
+ * an empty list, else the first PR of the repo itself (a fork's only when no
+ * other). Throws on anything that is not that JSON.
  */
 export function parsePrList(out: string): Pr | null {
   let list: unknown;
@@ -107,12 +125,14 @@ export function parsePrList(out: string): Pr | null {
     throw new Error("gh pr list answered a PR without a number or url");
   }
   const labels = Array.isArray(first.labels) ? first.labels : [];
+  const conflictBase = conflictBaseOf(first);
   return {
     number: first.number,
     url: first.url,
     headSha: typeof first.headRefOid === "string" ? first.headRefOid : "",
     fork: first.isCrossRepository === true,
     labeled: labels.some((label) => (label as { name?: unknown } | null)?.name === LABEL),
+    ...(conflictBase === undefined ? {} : { conflictBase }),
   };
 }
 
@@ -270,6 +290,22 @@ export function stagingChip(input: StagingInput): Decoration {
       details: [`PR #${pr.number} has no staging environment`, "Start it from this chip's menu"],
       url: pr.url,
       actions: acts,
+    };
+  }
+  if (state === "starting" && pr.conflictBase !== undefined) {
+    return {
+      ...base,
+      label: `Staging cannot start: merge conflict with ${pr.conflictBase}`,
+      tone: "warning",
+      details: [
+        `PR #${pr.number} conflicts with ${pr.conflictBase}, and ${short(pr.headSha)} (PR head) has no workflow runs`,
+        "GitHub runs no workflows on a conflicting PR, so no image is built and staging never starts",
+        `Fix: merge ${pr.conflictBase} into the branch, resolve the conflict and push · ${checked}`,
+      ],
+      url: pr.url,
+      actions: acts.map((action) =>
+        action.id === SNOOZE ? { ...action, disabled: true } : action,
+      ),
     };
   }
   if (state === "starting") {

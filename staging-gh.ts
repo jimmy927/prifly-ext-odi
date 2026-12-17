@@ -7,7 +7,7 @@ import * as git from "./git";
 import { LABEL, type Pr, parsePrList } from "./staging";
 
 const FIND_SCRIPT =
-  'gh pr list --repo "$1" --head "$2" --state open --json number,url,headRefOid,isCrossRepository,labels --limit 30';
+  'gh pr list --repo "$1" --head "$2" --state open --json number,url,headRefOid,isCrossRepository,labels,baseRefName,mergeable,mergeStateStatus,statusCheckRollup --limit 30';
 const EDIT_SCRIPT = 'gh pr edit "$1" --repo "$2" "$3" "$4"';
 
 export type Ran = { code: number; out: string; err: string };
